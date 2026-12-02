@@ -1,4 +1,4 @@
-"""FedEx Shipping Plus batch: upload Lowe's Output CSV, finalize by vendor, save label PDFs."""
+"""FedEx Shipping Plus batch: upload Lowe's Output CSV, finalize all (retrying failures), save label PDFs by vendor."""
 
 from __future__ import annotations
 
@@ -4074,6 +4074,456 @@ def run_fedex_login_test(*, config_path: Path) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# Finalize-all flow (default): select all -> Finalize -> re-finalize failures
+# -> print labels per vendor with PRINT DOCUMENTS -> Shipping label(s).
+# Set FEDEX_FINALIZE_MODE=vendor to go back to the older one-vendor-at-a-time flow.
+# ---------------------------------------------------------------------------
+
+
+def _finalize_mode() -> str:
+    mode = (os.environ.get("FEDEX_FINALIZE_MODE") or "all").strip().lower()
+    return "vendor" if mode in ("vendor", "per-vendor", "per_vendor", "legacy") else "all"
+
+
+def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def _finalize_max_attempts() -> int:
+    """How many Finalize passes before giving up (first pass + retries of failed rows)."""
+    return _env_int("FEDEX_FINALIZE_ATTEMPTS", 5)
+
+
+def _finalize_settle_timeout_s() -> int:
+    """How long to wait for FedEx to finish creating shipments after one Finalize click."""
+    return _env_int("FEDEX_FINALIZE_SETTLE_S", 180, minimum=20)
+
+
+def _plain_finalize_menu_selectors(cfg: dict[str, Any]) -> list[str]:
+    custom = _sel(cfg, "finalize_plain")
+    defaults = [
+        ".mat-mdc-menu-item:has(span.mat-mdc-menu-item-text:text-matches('^\\s*Finalize\\s*$', 'i'))",
+        "span.mat-mdc-menu-item-text:text-matches('^\\s*Finalize\\s*$', 'i')",
+        "[role='menuitem']:text-matches('^\\s*Finalize\\s*$', 'i')",
+    ]
+    if custom:
+        return [s.strip() for s in custom.split(",") if s.strip()] + defaults
+    return defaults
+
+
+def _open_finalize_menu(page: Page, cfg: dict[str, Any]) -> None:
+    opened = _click_any(
+        page,
+        _finalize_toolbar_selectors(cfg),
+        timeout_ms=20_000,
+        label="Finalize toolbar",
+    )
+    if not opened:
+        raise FedexBatchError("Could not open the FINALIZE menu.")
+    page.wait_for_timeout(900)
+    try:
+        page.locator(".mat-mdc-menu-panel, .mat-menu-panel").first.wait_for(
+            state="visible", timeout=6000
+        )
+    except PlaywrightTimeout:
+        _log("WARN: Finalize menu panel not visible yet; trying the menu item anyway.")
+
+
+def _confirm_finalize_dialog_if_any(page: Page) -> None:
+    """Click through a confirm box if FedEx shows one after Finalize."""
+    page.wait_for_timeout(1500)
+    for label in ("Finalize", "Confirm", "Yes", "OK", "Continue"):
+        try:
+            btn = page.locator(
+                "[role='dialog'] button, mat-dialog-container button, .cdk-overlay-pane button"
+            ).filter(has_text=re.compile(rf"^\s*{label}\s*$", re.I))
+            if btn.count() and btn.first.is_visible():
+                btn.first.click(timeout=8000)
+                _log(f"Clicked {label!r} in the Finalize confirm box.")
+                page.wait_for_timeout(800)
+                return
+        except Exception:
+            continue
+
+
+def _click_plain_finalize(page: Page, cfg: dict[str, Any]) -> None:
+    """FINALIZE dropdown -> Finalize (not 'Finalize and print manually')."""
+    _open_finalize_menu(page, cfg)
+    clicked = False
+    try:
+        item = page.get_by_role("menuitem", name=re.compile(r"^\s*Finalize\s*$", re.I)).first
+        item.wait_for(state="visible", timeout=10_000)
+        item.click(timeout=12_000)
+        clicked = True
+        _log('Clicked "Finalize" (menuitem role).')
+    except Exception as exc:
+        _log(f"WARN: Finalize menuitem role click failed: {exc}")
+    if not clicked:
+        clicked = _click_any(
+            page,
+            _plain_finalize_menu_selectors(cfg),
+            timeout_ms=15_000,
+            label="Finalize menu item",
+        )
+    if not clicked:
+        raise FedexBatchError('Could not click "Finalize" in the FINALIZE menu.')
+    _confirm_finalize_dialog_if_any(page)
+
+
+def _select_every_row_with_header(page: Page, cfg: dict[str, Any], total: int) -> bool:
+    """Header select-all box; True only when FedEx itself reports every row selected."""
+    _clear_row_selection(page, cfg)
+    page.wait_for_timeout(300)
+    if not _click_header_select_all(page, cfg):
+        return False
+    page.wait_for_timeout(_after_row_select_wait_ms(cfg))
+    ui_selected = _read_shipments_selected_count(page)
+    _log(
+        f"Select all: FedEx reports {ui_selected if ui_selected is not None else '?'} "
+        f"of {total} shipment(s) selected."
+    )
+    return ui_selected == total
+
+
+def _row_statuses_busy(states: list[ShipmentRowState]) -> bool:
+    for s in states:
+        st = (s.status or "").lower()
+        if any(w in st for w in ("processing", "in progress", "finalizing", "creating")):
+            return True
+    return False
+
+
+def _wait_after_finalize(
+    page: Page, cfg: dict[str, Any], refs: list[str]
+) -> list[ShipmentRowState]:
+    """Wait until the rows that were just finalized either get tracking or stop changing."""
+    timeout_s = _finalize_settle_timeout_s()
+    deadline = time.monotonic() + timeout_s
+    wanted = set(refs)
+    last_sig: tuple | None = None
+    stable_since = time.monotonic()
+    polls = 0
+    states: list[ShipmentRowState] = []
+    _log(f"Waiting up to {timeout_s}s for FedEx to finish finalizing {len(refs)} shipment(s)…")
+    while time.monotonic() < deadline:
+        page.wait_for_timeout(5000)
+        polls += 1
+        if polls % 4 == 0:
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=120_000)
+                page.wait_for_timeout(1500)
+            except Exception as exc:
+                _log(f"WARN: reload while waiting for Finalize failed: {exc}")
+        try:
+            states = _scan_shipment_rows(page, cfg)
+        except Exception:
+            continue
+        mine = [s for s in states if s.reference in wanted]
+        if not mine and polls >= 6:
+            _log("WARN: finalized rows are no longer listed; checking the list as it is now.")
+            return states
+        if mine and all(s.done for s in mine):
+            _log(f"All {len(mine)} finalized shipment(s) now show tracking.")
+            return states
+        sig = tuple(sorted((s.reference, s.status, s.tracking) for s in mine))
+        if sig != last_sig:
+            last_sig = sig
+            stable_since = time.monotonic()
+        elif (
+            mine
+            and not _row_statuses_busy(mine)
+            and time.monotonic() - stable_since >= 30
+            and polls >= 6
+        ):
+            done = sum(1 for s in mine if s.done)
+            _log(f"Rows stopped changing: {done}/{len(mine)} finalized.")
+            return states
+    _log("WARN: timed out waiting for Finalize to finish; checking rows as they are now.")
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=120_000)
+        page.wait_for_timeout(1500)
+        states = _scan_shipment_rows(page, cfg)
+    except Exception:
+        pass
+    return states
+
+
+def _switch_to_all_shipments_view(page: Page) -> None:
+    """Use the batch's all-shipments list so finalized rows stay visible after a reload."""
+    url = page.url or ""
+    m = re.match(r"^(.*?/shipments-import/[^/?#]+)/([^/?#]+)(.*)$", url)
+    if not m or m.group(2) == "all-shipments":
+        return
+    target = f"{m.group(1)}/all-shipments"
+    _log(f"Opening the batch's all-shipments list: {target}")
+    try:
+        page.goto(target, wait_until="domcontentloaded", timeout=120_000)
+        page.wait_for_timeout(1500)
+    except Exception as exc:
+        _log(f"WARN: could not open all-shipments list ({exc}); staying on {url}")
+
+
+def _finalize_all_with_retries(page: Page, cfg: dict[str, Any], *, expected_row_count: int) -> None:
+    """Select all -> Finalize; then select only the rows that failed and Finalize again."""
+    _switch_to_all_shipments_view(page)
+    loaded = _wait_for_shipment_list_loaded(page, cfg, min_rows=1)
+    if expected_row_count > 0 and len(loaded) < expected_row_count:
+        _log(
+            f"WARN: batch reported {expected_row_count} ready shipment(s) but parsed "
+            f"{len(loaded)} row reference(s) on the list page."
+        )
+
+    max_attempts = _finalize_max_attempts()
+    for attempt in range(1, max_attempts + 1):
+        states = _scan_shipment_rows(page, cfg)
+        if not states:
+            raise FedexBatchError("No shipment rows found on the batch list; cannot finalize.")
+        pending = [s for s in states if not s.done]
+        if not pending:
+            _log(f"All {len(states)} shipment(s) finalized.")
+            return
+
+        refs = [s.reference for s in pending]
+        if attempt == 1:
+            _log(f"Finalize pass 1: selecting all {len(pending)} shipment(s).")
+        else:
+            _log(
+                f"Finalize pass {attempt} of {max_attempts}: {len(pending)} shipment(s) "
+                "did not finalize; selecting only those and finalizing again."
+            )
+            for s in pending:
+                _log(f"  - {s.reference}: {s.status or 'no status'}")
+
+        selected_ok = False
+        if len(pending) == len(states):
+            selected_ok = _select_every_row_with_header(page, cfg, len(states))
+            if not selected_ok:
+                _log("Select-all did not select every row; checking rows one by one.")
+        if not selected_ok:
+            got = _select_rows_for_group(page, cfg, [s.order for s in pending])
+            selected_ok = got == len(pending)
+        if not selected_ok:
+            _log("WARN: could not select every pending row on this pass; trying again.")
+            _clear_row_selection(page, cfg)
+            page.wait_for_timeout(1000)
+            continue
+
+        try:
+            _click_plain_finalize(page, cfg)
+        except FedexBatchError as exc:
+            _log(f"WARN: {exc}")
+            page.reload(wait_until="domcontentloaded", timeout=120_000)
+            page.wait_for_timeout(1500)
+            continue
+        _wait_after_finalize(page, cfg, refs)
+        _clear_row_selection(page, cfg)
+
+    leftover = [s for s in _scan_shipment_rows(page, cfg) if not s.done]
+    if leftover:
+        raise FedexBatchError(
+            f"{len(leftover)} shipment(s) still did not finalize after {max_attempts} pass(es): "
+            + "; ".join(f"{s.reference} ({s.status or 'no status'})" for s in leftover)
+            + ". Finalize those by hand, then run again with --skip-upload to save labels "
+            "and the shipment report."
+        )
+
+
+def _print_documents_toolbar_selectors(cfg: dict[str, Any]) -> list[str]:
+    custom = _sel(cfg, "print_documents_toolbar")
+    defaults = [
+        "button.fdx-c-button:has(span.fdx-c-button__title:text-matches('Print documents', 'i'))",
+        "button:has(span.fdx-c-button__title:text-matches('Print documents', 'i'))",
+        "button:has-text('Print documents')",
+        "text=/^\\s*Print documents\\s*$/i",
+    ]
+    if custom:
+        return [s.strip() for s in custom.split(",") if s.strip()] + defaults
+    return defaults
+
+
+def _shipping_labels_menu_selectors(cfg: dict[str, Any]) -> list[str]:
+    custom = _sel(cfg, "print_shipping_labels")
+    defaults = [
+        ".mat-mdc-menu-item:has(span.mat-mdc-menu-item-text:text-matches('Shipping label', 'i'))",
+        "span.mat-mdc-menu-item-text:text-matches('Shipping label', 'i')",
+        "[role='menuitem']:has-text('Shipping label')",
+    ]
+    if custom:
+        return [s.strip() for s in custom.split(",") if s.strip()] + defaults
+    return defaults
+
+
+def _click_print_shipping_labels(page: Page, cfg: dict[str, Any]) -> None:
+    """PRINT DOCUMENTS dropdown -> Shipping label(s)."""
+    if not _click_any(
+        page,
+        _print_documents_toolbar_selectors(cfg),
+        timeout_ms=20_000,
+        label="Print documents toolbar",
+    ):
+        raise FedexBatchError("Could not open the PRINT DOCUMENTS menu.")
+    page.wait_for_timeout(900)
+    try:
+        item = page.get_by_role("menuitem", name=re.compile(r"Shipping label", re.I)).first
+        item.wait_for(state="visible", timeout=10_000)
+        item.click(timeout=12_000)
+        _log('Clicked "Shipping label(s)" (menuitem role).')
+        return
+    except Exception as exc:
+        _log(f"WARN: Shipping label(s) menuitem role click failed: {exc}")
+    if not _click_any(
+        page,
+        _shipping_labels_menu_selectors(cfg),
+        timeout_ms=15_000,
+        label="Shipping label(s)",
+    ):
+        raise FedexBatchError('Could not click "Shipping label(s)" in PRINT DOCUMENTS.')
+
+
+def _print_labels_for_selection(
+    page: Page,
+    context: BrowserContext,
+    cfg: dict[str, Any],
+    dest: Path,
+) -> tuple[bool, Page | None]:
+    """Print the selected rows' labels and save the PDF to dest.
+
+    FedEx opens the labels in a new tab (same as Finalize and print manually);
+    a direct file download is handled too. Returns (saved, label_tab or None).
+    """
+    pages_before = set(context.pages)
+    downloads: list[Any] = []
+
+    def _on_download(dl) -> None:
+        downloads.append(dl)
+
+    context.on("download", _on_download)
+    try:
+        _click_print_shipping_labels(page, cfg)
+        timeout_ms = _label_tab_timeout_ms(cfg)
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        label_tab: Page | None = None
+        while time.monotonic() < deadline:
+            if downloads:
+                break
+            label_tab = _wait_for_label_tab(page, context, pages_before, timeout_ms=1500)
+            if label_tab is not None:
+                break
+    finally:
+        try:
+            context.remove_listener("download", _on_download)
+        except Exception:
+            pass
+
+    if downloads:
+        dl = downloads[0]
+        fd, tmp_name = tempfile.mkstemp(suffix=".pdf", prefix="fedex_print_docs_")
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            dl.save_as(str(tmp))
+            if not _pdf_is_valid_label(tmp):
+                _log("ERROR: downloaded label file is not a valid label PDF.")
+                return False, None
+            return _persist_label_pdf_to_disk(dest, tmp.read_bytes()) and _wait_label_pdf_on_disk(
+                dest
+            ), None
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    if label_tab is None:
+        raise FedexBatchError(
+            "FedEx did not open a label tab or download after PRINT DOCUMENTS -> Shipping label(s)."
+        )
+    if _is_batch_list_page_content(label_tab):
+        raise FedexBatchError("Label tab is still the batch list; not saving it as labels.")
+    try:
+        label_tab.wait_for_load_state("domcontentloaded", timeout=30_000)
+    except PlaywrightTimeout:
+        _log("WARN: label tab domcontentloaded timeout; continuing.")
+    label_tab.wait_for_timeout(min(pdf_page_wait_ms(), 6000))
+    return _save_pdf_from_label_tab(label_tab, context, dest, cfg), label_tab
+
+
+def _print_labels_by_vendor(
+    page: Page,
+    context: BrowserContext,
+    cfg: dict[str, Any],
+    *,
+    order_date: date | None,
+) -> tuple[int, int, list[Path], list[str]]:
+    """After everything is finalized: one label PDF per vendor via PRINT DOCUMENTS."""
+    saved_pdfs = 0
+    printed_groups = 0
+    warehouse_paths: list[Path] = []
+    failed: list[str] = []
+
+    page.reload(wait_until="domcontentloaded", timeout=120_000)
+    page.wait_for_timeout(1500)
+    states = _wait_for_shipment_list_loaded(page, cfg, min_rows=1)
+    groups = group_by_vendor([s.order for s in states if s.done])
+    _log(f"Saving labels for {len(groups)} vendor(s) with PRINT DOCUMENTS -> Shipping label(s).")
+
+    for group in groups:
+        vendor = group[0].vendor_folder
+        warehouse = is_warehouse_print_vendor(vendor)
+        dest = vendor_label_pdf_path(vendor, order_date)
+        _log(
+            f"Vendor {vendor!r}: {len(group)} shipment(s) -> {dest}"
+            + (" (warehouse)" if warehouse else "")
+        )
+        pages_before = set(context.pages)
+        ok = False
+        try:
+            got = _select_rows_for_group(page, cfg, group)
+            if got != len(group):
+                raise FedexBatchError(
+                    f"Could not select all {len(group)} row(s) for {vendor!r} ({got} selected)."
+                )
+            ok, label_tab = _print_labels_for_selection(page, context, cfg, dest)
+            if ok:
+                pages = _count_pdf_pages(dest)
+                if pages < len(group):
+                    _log(
+                        f"WARN: {dest.name} has {pages} page(s) but {len(group)} "
+                        f"shipment(s) were selected for {vendor!r}."
+                    )
+                saved_pdfs += 1
+                if warehouse:
+                    warehouse_paths.append(dest)
+                    _copy_warehouse_pdf_to_queue(dest, vendor, order_date)
+                    if _warehouse_labels_use_edge() and label_tab is not None:
+                        _print_warehouse_label_with_fallback(
+                            label_tab,
+                            context,
+                            cfg,
+                            printer=_zebra_label_printer(),
+                            order_ref=f"{vendor} ({len(group)} labels)",
+                        )
+                    if _warehouse_labels_use_queue() or _warehouse_labels_use_edge():
+                        printed_groups += 1
+                _log(f"Saved {pages} label page(s) for {vendor!r}.")
+        except FedexBatchError as exc:
+            _log(f"ERROR: labels for {vendor!r}: {exc}")
+        except Exception as exc:
+            _log(f"ERROR: labels for {vendor!r}: {exc}")
+        finally:
+            _close_label_tabs(page, context, pages_before)
+            page.wait_for_timeout(1200)
+            _clear_row_selection(page, cfg)
+        if not ok:
+            failed.append(vendor)
+
+    return saved_pdfs, printed_groups, warehouse_paths, failed
+
+
 def run_fedex_batch(
     *,
     config_path: Path,
@@ -4197,13 +4647,27 @@ def run_fedex_batch(
                 _open_batch_shipments(
                     page, cfg, csv_basename, expected_ready=ready_count
                 )
-                saved_pdfs, queued_groups, warehouse_paths = _process_vendor_groups(
-                    page,
-                    context,
-                    cfg,
-                    order_date=d,
-                    expected_row_count=ready_count,
-                )
+                label_failures: list[str] = []
+                if _finalize_mode() == "vendor":
+                    _log("Finalize mode: one vendor at a time (FEDEX_FINALIZE_MODE=vendor).")
+                    saved_pdfs, queued_groups, warehouse_paths = _process_vendor_groups(
+                        page,
+                        context,
+                        cfg,
+                        order_date=d,
+                        expected_row_count=ready_count,
+                    )
+                else:
+                    _log("Finalize mode: select all, Finalize, re-finalize any that fail.")
+                    _finalize_all_with_retries(
+                        page, cfg, expected_row_count=ready_count
+                    )
+                    (
+                        saved_pdfs,
+                        queued_groups,
+                        warehouse_paths,
+                        label_failures,
+                    ) = _print_labels_by_vendor(page, context, cfg, order_date=d)
                 _log(f"Saved {saved_pdfs} vendor label PDF(s) to share.")
                 daily_wh = _write_lowes_fedex_warehouse_daily_pdf(warehouse_paths, d)
                 if daily_wh is not None:
@@ -4214,7 +4678,12 @@ def run_fedex_batch(
                 if warehouse_watcher is None and queued_groups and _warehouse_labels_use_edge():
                     _log(f"Printed {queued_groups} warehouse vendor group(s) on Zebra.")
 
-                if ready_count > 0 and saved_pdfs == 0 and queued_groups == 0:
+                if (
+                    _finalize_mode() == "vendor"
+                    and ready_count > 0
+                    and saved_pdfs == 0
+                    and queued_groups == 0
+                ):
                     raise FedexBatchError(
                         f"Batch had {ready_count} shipment(s) ready to finalize but no labels were "
                         "saved or printed. Skipping shipment report export."
@@ -4223,6 +4692,13 @@ def run_fedex_batch(
                 _export_shipment_report_for_tracking(page, cfg)
 
                 _save_fedex_session(context, uses_persistent_profile=persistent)
+
+                if label_failures:
+                    raise FedexBatchError(
+                        "Every shipment is finalized and the shipment report was saved, but "
+                        "labels could not be saved for: " + ", ".join(label_failures)
+                        + ". Print those from FedEx (PRINT DOCUMENTS -> Shipping label(s))."
+                    )
             finally:
                 context.close()
                 if browser is not None:

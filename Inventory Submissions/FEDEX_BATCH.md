@@ -4,15 +4,19 @@ Automates [FedEx Shipping Plus batch uploads](https://www.fedex.com/shippingplus
 
 1. Upload today's **Order Splitter** file: `Lowe's M-D-YYYY Output.csv`
 2. Wait until **Ready to finalize** shows the shipment count
-3. Open the batch and process **REFERENCE** rows (`PO` + `SKU`)
-4. Select consecutive rows per **vendor** (from `vendor_map_lowes.xlsx`)
-5. **Finalize** → per vendor, save one combined PDF:
+3. Open the batch (all-shipments list), click the **select all** box, then **FINALIZE → Finalize**
+4. Wait for FedEx to create the shipments, then check every row. Any row without a tracking number
+   (failed / error / still ready to finalize) is selected on its own and **Finalize** is clicked again.
+   This repeats up to 5 passes (`FEDEX_FINALIZE_ATTEMPTS`). If some still fail, the run stops and lists them.
+5. For each **vendor** (from `vendor_map_lowes.xlsx`, by SKU in the **REFERENCE** column) select that vendor's
+   rows → **PRINT DOCUMENTS → Shipping label(s)** → save one combined PDF:
    - **All vendors** (including warehouse-print):  
      `...\3-Lowe's\1-Fedex Shipping Labels\<Vendor>\Lowe's <Vendor> M-D-YYYY.pdf`
    - **Warehouse-print vendors** also merge into one daily file (same folder as Warehouse Print PDFs):  
      `...\Order Splitter Output\z- Daily Vendor Orders\Lowe's Fedex Labels M-D-YYYY.pdf`
    - Optional: set `FEDEX_WAREHOUSE_LABEL_PRINT_MODE=queue` to copy warehouse PDFs to the Zebra print queue, or `edge` for legacy in-browser print.
-6. Skip rows that already have a **Tracking ID** / **Shipment created & printed**
+6. If a vendor's labels cannot be saved, the run still downloads the shipment report, then ends with an
+   error naming those vendors so you can print them from FedEx.
 7. After all vendor labels are saved: **select all** shipments → **DOWNLOAD** → **Shipment report (.xlsx file)** → overwrite **`Lowe's Fedex Master.xlsx`** for Lowe's tracking automation
 
 ## File locations
@@ -125,6 +129,9 @@ Menu **F** in `Run Full Workflow.bat` or `Run FedEx Batch.bat`.
 
 ## Env overrides
 
+- `FEDEX_FINALIZE_MODE` — `all` (default: select all, Finalize, retry failures) or `vendor` (old flow: finalize and print one vendor at a time)
+- `FEDEX_FINALIZE_ATTEMPTS` — Finalize passes before giving up (default 5)
+- `FEDEX_FINALIZE_SETTLE_S` — seconds to wait for FedEx after each Finalize click (default 180)
 - `FEDEX_BATCH_URL` — batch page (default: shipments-import URL above)
 - `FEDEX_LOWES_CSV_PATH` — force a specific CSV
 - `FEDEX_LOWES_CSV_DIR` / `FEDEX_LOWES_LABELS_DIR` — path overrides
