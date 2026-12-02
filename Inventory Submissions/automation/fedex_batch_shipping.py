@@ -4270,6 +4270,101 @@ def _switch_to_all_shipments_view(page: Page) -> None:
         _log(f"WARN: could not open all-shipments list ({exc}); staying on {url}")
 
 
+def _select_rows_by_position(
+    page: Page, cfg: dict[str, Any], states: list[ShipmentRowState]
+) -> bool:
+    """Check exactly these rows, found by their place in the list (not by reference text).
+
+    Looking rows up by reference picks the first match, so two orders with the same
+    or a very similar reference left one box unchecked. Every row is clicked here, and
+    the run only goes on when FedEx itself reports the right number selected.
+    """
+    expected = len(states)
+    if expected == 0:
+        return False
+    row_sel = _sel(cfg, "shipment_table_row", "table tbody tr.mat-mdc-row, tr.mat-mdc-row")
+    use_ctrl = False
+    for attempt in range(1, 4):
+        _clear_row_selection(page, cfg)
+        page.wait_for_timeout(500)
+        rows = page.locator(row_sel)
+        restart = False
+        mismatch = False
+        for st in states:
+            row = rows.nth(st.index)
+            try:
+                here = _normalize_reference(_row_reference_text(row))
+            except Exception:
+                here = ""
+            if here != _normalize_reference(st.reference):
+                _log(
+                    f"WARN: row {st.index + 1} now shows {here!r}, expected {st.reference!r}; "
+                    "the list changed, so it will be read again."
+                )
+                mismatch = True
+                break
+            if _is_row_checked(row, cfg):
+                continue
+            before = _read_shipments_selected_count(page)
+            _click_row_checkbox(
+                row, cfg, st.reference, ctrl_click=use_ctrl and before not in (None, 0)
+            )
+            after = _read_shipments_selected_count(page)
+            if before not in (None, 0) and after == 1 and not use_ctrl:
+                _log("Plain checkbox click replaced the selection; selecting again with Ctrl held.")
+                use_ctrl = True
+                restart = True
+                break
+        if mismatch:
+            fresh = _scan_shipment_rows(page, cfg)
+            remapped: list[ShipmentRowState] = []
+            used: set[int] = set()
+            for st in states:
+                hit = next(
+                    (
+                        f
+                        for f in fresh
+                        if f.index not in used
+                        and _normalize_reference(f.reference) == _normalize_reference(st.reference)
+                    ),
+                    None,
+                )
+                if hit is None:
+                    break
+                used.add(hit.index)
+                remapped.append(hit)
+            if len(remapped) != expected:
+                return False
+            states = remapped
+            continue
+        if restart:
+            continue
+        rows = page.locator(row_sel)
+        checked = sum(1 for st in states if _is_row_checked(rows.nth(st.index), cfg))
+        ui_selected = _read_shipments_selected_count(page)
+        _log(
+            f"Row selection attempt {attempt}: {checked}/{expected} checked "
+            f"(FedEx reports {ui_selected if ui_selected is not None else '?'} selected)."
+        )
+        if checked == expected and (ui_selected is None or ui_selected == expected):
+            page.wait_for_timeout(_after_row_select_wait_ms(cfg))
+            return True
+    _clear_row_selection(page, cfg)
+    return False
+
+
+def _group_states_by_vendor(states: list[ShipmentRowState]) -> list[list[ShipmentRowState]]:
+    buckets: dict[str, list[ShipmentRowState]] = {}
+    order: list[str] = []
+    for st in states:
+        vendor = st.order.vendor_folder
+        if vendor not in buckets:
+            buckets[vendor] = []
+            order.append(vendor)
+        buckets[vendor].append(st)
+    return [buckets[v] for v in order]
+
+
 def _finalize_all_with_retries(page: Page, cfg: dict[str, Any], *, expected_row_count: int) -> None:
     """Select all -> Finalize; then select only the rows that failed and Finalize again."""
     _switch_to_all_shipments_view(page)
@@ -4307,8 +4402,7 @@ def _finalize_all_with_retries(page: Page, cfg: dict[str, Any], *, expected_row_
             if not selected_ok:
                 _log("Select-all did not select every row; checking rows one by one.")
         if not selected_ok:
-            got = _select_rows_for_group(page, cfg, [s.order for s in pending])
-            selected_ok = got == len(pending)
+            selected_ok = _select_rows_by_position(page, cfg, pending)
         if not selected_ok:
             _log("WARN: could not select every pending row on this pass; trying again.")
             _clear_row_selection(page, cfg)
@@ -4468,11 +4562,11 @@ def _print_labels_by_vendor(
     page.reload(wait_until="domcontentloaded", timeout=120_000)
     page.wait_for_timeout(1500)
     states = _wait_for_shipment_list_loaded(page, cfg, min_rows=1)
-    groups = group_by_vendor([s.order for s in states if s.done])
+    groups = _group_states_by_vendor([s for s in states if s.done])
     _log(f"Saving labels for {len(groups)} vendor(s) with PRINT DOCUMENTS -> Shipping label(s).")
 
     for group in groups:
-        vendor = group[0].vendor_folder
+        vendor = group[0].order.vendor_folder
         warehouse = is_warehouse_print_vendor(vendor)
         dest = vendor_label_pdf_path(vendor, order_date)
         _log(
@@ -4482,10 +4576,30 @@ def _print_labels_by_vendor(
         pages_before = set(context.pages)
         ok = False
         try:
-            got = _select_rows_for_group(page, cfg, group)
-            if got != len(group):
+            # Fresh positions: earlier label tabs and clears can repaint the list.
+            fresh = _scan_shipment_rows(page, cfg)
+            wanted = [_normalize_reference(g.reference) for g in group]
+            picked: list[ShipmentRowState] = []
+            used: set[int] = set()
+            for ref in wanted:
+                hit = next(
+                    (
+                        f
+                        for f in fresh
+                        if f.index not in used and _normalize_reference(f.reference) == ref
+                    ),
+                    None,
+                )
+                if hit is not None:
+                    used.add(hit.index)
+                    picked.append(hit)
+            if len(picked) != len(group):
                 raise FedexBatchError(
-                    f"Could not select all {len(group)} row(s) for {vendor!r} ({got} selected)."
+                    f"Found {len(picked)} of {len(group)} row(s) for {vendor!r} on the list."
+                )
+            if not _select_rows_by_position(page, cfg, picked):
+                raise FedexBatchError(
+                    f"Could not get FedEx to show all {len(group)} row(s) selected for {vendor!r}."
                 )
             ok, label_tab = _print_labels_for_selection(page, context, cfg, dest)
             if ok:
