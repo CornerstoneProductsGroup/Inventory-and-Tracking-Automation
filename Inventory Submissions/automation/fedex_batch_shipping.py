@@ -3545,6 +3545,9 @@ def _reload_shipment_list_for_report(page: Page, cfg: dict[str, Any]) -> None:
             "Shipment list reloaded onto FedEx's Retry page, so the report was not downloaded."
         )
     _wait_for_shipment_list_loaded(page, cfg, min_rows=1, timeout_ms=60_000)
+    if "shipments-overview" in (page.url or ""):
+        _set_shipments_page_size(page, cfg, _report_page_size())
+        _wait_for_shipment_list_loaded(page, cfg, min_rows=1, timeout_ms=60_000)
 
 
 def _close_download_menu(page: Page, cfg: dict[str, Any]) -> None:
@@ -4019,8 +4022,87 @@ def _download_shipment_report_xlsx(page: Page, cfg: dict[str, Any], dest: Path) 
         shutil.rmtree(local_copy.parent, ignore_errors=True)
 
 
+SHIPMENTS_OVERVIEW_URL = "https://www.fedex.com/shippingplus/en-us/shipments-overview/all-shipments"
+
+
+def _report_page_size() -> int:
+    return _env_int("FEDEX_REPORT_PAGE_SIZE", 50)
+
+
+def _set_shipments_page_size(page: Page, cfg: dict[str, Any], size: int) -> None:
+    """Pick the 'Show' dropdown value at the bottom of the list (10 / 30 / 50 / 100)."""
+    custom = _sel(cfg, "page_size_select")
+    candidates = []
+    if custom:
+        candidates.append(page.locator(custom).first)
+    candidates.extend(
+        [
+            page.get_by_role("combobox", name=re.compile(r"^\s*Show\s*$", re.I)).first,
+            page.get_by_label(re.compile(r"^\s*Show\s*$", re.I)).first,
+            page.locator("select:has(option:text-is('50'))").first,
+        ]
+    )
+    for loc in candidates:
+        try:
+            if loc.count() == 0:
+                continue
+            loc.scroll_into_view_if_needed(timeout=5000)
+            loc.select_option(label=str(size), timeout=8000)
+            page.wait_for_timeout(2000)
+            _log(f"Shipments list: Show set to {size} per page.")
+            break
+        except Exception:
+            continue
+    else:
+        _log(f"WARN: could not find the Show dropdown to set {size} per page.")
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+    except Exception:
+        pass
+    viewing = _shipment_detail_viewing_count(page)
+    if viewing is not None:
+        _log(f"Shipments list: viewing {viewing} shipment(s) on this page.")
+
+
+def _open_shipments_overview(page: Page, cfg: dict[str, Any]) -> None:
+    """Left menu 'Shipments' (under Batch shipping): every shipment, newest first."""
+    clicked = False
+    for loc in (
+        page.get_by_role("menuitem", name=re.compile(r"^\s*Shipments\s*$", re.I)),
+        page.get_by_role("link", name=re.compile(r"^\s*Shipments\s*$", re.I)),
+    ):
+        try:
+            for i in range(loc.count()):
+                item = loc.nth(i)
+                if item.is_visible():
+                    item.click(timeout=10_000)
+                    clicked = True
+                    break
+        except Exception:
+            continue
+        if clicked:
+            break
+    if clicked:
+        try:
+            page.wait_for_url(re.compile(r"shipments-overview"), timeout=30_000)
+        except PlaywrightTimeout:
+            clicked = False
+    if not clicked:
+        _log("Left-menu Shipments link not found; opening the Shipments page directly.")
+        page.goto(SHIPMENTS_OVERVIEW_URL, wait_until="domcontentloaded", timeout=120_000)
+    page.wait_for_timeout(1500)
+    if _retry_button_visible(page, cfg):
+        raise FedexBatchError("Shipments page opened on FedEx's Retry page; report not downloaded.")
+    _wait_for_shipment_list_loaded(page, cfg, min_rows=1, timeout_ms=90_000)
+    _log(f"Opened Shipments page: {page.url}")
+    _set_shipments_page_size(page, cfg, _report_page_size())
+    _wait_for_shipment_list_loaded(page, cfg, min_rows=1, timeout_ms=60_000)
+
+
 def _export_shipment_report_for_tracking(page: Page, cfg: dict[str, Any]) -> None:
+    """Shipments page (Show 50) -> select all -> DOWNLOAD -> Shipment report -> master file."""
     dest = lowes_fedex_master_path()
+    _open_shipments_overview(page, cfg)
     _log(f"Exporting shipment report for Lowe's tracking → {dest.name}")
     _download_shipment_report_xlsx(page, cfg, dest)
 

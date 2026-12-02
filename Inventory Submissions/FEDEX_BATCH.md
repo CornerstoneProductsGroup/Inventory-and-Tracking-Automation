@@ -17,7 +17,7 @@ Automates [FedEx Shipping Plus batch uploads](https://www.fedex.com/shippingplus
    - Optional: set `FEDEX_WAREHOUSE_LABEL_PRINT_MODE=queue` to copy warehouse PDFs to the Zebra print queue, or `edge` for legacy in-browser print.
 6. If a vendor's labels cannot be saved, the run still downloads the shipment report, then ends with an
    error naming those vendors so you can print them from FedEx.
-7. After all vendor labels are saved: **select all** shipments → **DOWNLOAD** → **Shipment report (.xlsx file)** → overwrite **`Lowe's Fedex Master.xlsx`** for Lowe's tracking automation
+7. After all vendor labels are saved: click **Shipments** in the left menu (under Batch shipping), set **Show** to **50** (`FEDEX_REPORT_PAGE_SIZE`), **select all** → **DOWNLOAD** → **Shipment report (.xlsx file)** → overwrite **`Lowe's Fedex Master.xlsx`** for Lowe's tracking automation
 
 ## File locations
 
