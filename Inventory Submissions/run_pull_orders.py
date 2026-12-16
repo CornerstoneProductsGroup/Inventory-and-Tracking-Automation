@@ -1,4 +1,4 @@
-"""CLI: morning order pull (CommerceHub US + Canada PDF/CSV, then SPS Tractor/Grainger).
+"""CLI: morning order pull (CommerceHub US + Canada PDF/CSV, SPS Tractor/Grainger, then Menards).
 
 Menu 0. Runs the scripts in the repo's Order Pulls folder. Those scripts keep
 their own browser profiles and sign in with Inventory Submissions/.env.
@@ -40,7 +40,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Pull morning orders: CommerceHub packing slips + CSVs (US login, "
-            "then Canada login), then SPS Tractor Supply and Grainger PDF + CSV."
+            "then Canada login), SPS Tractor Supply and Grainger PDF + CSV, "
+            "then Menards New Orders."
         )
     )
     parser.add_argument(
@@ -54,7 +55,11 @@ def main() -> int:
     parser.add_argument("--skip-canada", action="store_true",
                         help="Skip only the CommerceHub Canada login")
     parser.add_argument("--skip-sps", action="store_true")
-    parser.add_argument("--dry-run", action="store_true", help="List files and orders; click nothing")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List CommerceHub files and SPS orders without downloading. Menards still opens New Orders.",
+    )
     args = parser.parse_args()
 
     if args.date:
@@ -78,6 +83,8 @@ def main() -> int:
                                      "CommerceHub Canada"))
     if not args.skip_sps:
         codes.append(_run_script("sps_pull.py", extra))
+    menards_extra = ["--dry-run"] if args.dry_run else []
+    codes.append(_run_script("menards_pull.py", menards_extra, "Menards"))
     if not codes:
         print("Nothing to run (both CommerceHub and SPS were skipped).")
         return 1

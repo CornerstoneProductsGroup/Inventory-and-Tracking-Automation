@@ -1,7 +1,8 @@
-"""Ship today: US CommerceHub files, the Canada PDF, then FedEx if Lowe's saved.
+"""Ship today: US CommerceHub files, the Canada PDF, Menards New Orders, then FedEx if Lowe's saved.
 
 US CommerceHub saves the PDF and CSV for Depot, Depot Special Order, and Lowe's.
-Canada CommerceHub saves the packing-slip PDF. WorldShip and SPS are not part
+Canada CommerceHub saves the packing-slip PDF. Menards signs in, opens New Orders,
+and closes when that page has nothing to accept. WorldShip and SPS are not part
 of this run. FedEx starts only after the Lowe's PDF and CSV are both on disk.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ _HERE = Path(__file__).resolve().parent
 _ORDER_PULLS = _HERE.parent / "Order Pulls"
 _CH_MANIFEST = _ORDER_PULLS / "commercehub_pull_manifest.json"
 _CA_MANIFEST = _ORDER_PULLS / "commercehub_canada_pull_manifest.json"
+_MENARDS_MANIFEST = _ORDER_PULLS / "menards_pull_manifest.json"
 
 _US_NAMES = ("Depot", "Depot Special Order", "Lowe's")
 _US_KINDS = ("pdf", "csv")
@@ -133,6 +135,27 @@ def _lowes_saved(manifest: dict) -> bool | None:
     return True
 
 
+def _report_menards(pull_code: int) -> None:
+    manifest = _load_manifest(_MENARDS_MANIFEST)
+    if manifest is None:
+        if pull_code != 0:
+            _log("WARNING: Menards pull failed and no order record was written.")
+        else:
+            _log("CHECK Menards: no orders processed today.")
+        return
+    orders = manifest.get("orders") or []
+    if not orders:
+        _log("CHECK Menards: no orders in today's record.")
+        return
+    for item in orders:
+        po = item.get("po") or "(no PO)"
+        vendors = ", ".join(item.get("vendors") or []) or "(no vendor)"
+        veeqo_id = item.get("veeqo_order_id")
+        _log(f"CHECK Menards {po} -> {vendors}; Veeqo order {veeqo_id or 'not created'}.")
+        for path in item.get("files") or []:
+            _log(f"CHECK saved Menards PDF -> {path}")
+
+
 def _report_canada(manifest: dict | None, pull_code: int) -> None:
     if manifest is None:
         if pull_code != 0:
@@ -190,17 +213,34 @@ def main() -> int:
     )
     _report_canada(_load_manifest(_CA_MANIFEST), ca_code)
 
+    menards_script = _ORDER_PULLS / "menards_pull.py"
+    menards_code = 1
+    if not menards_script.is_file():
+        _log(f"Missing {menards_script}")
+    else:
+        menards_code = _run("Menards", [py, str(menards_script)], _ORDER_PULLS)
+    _report_menards(menards_code)
+
     if us_manifest is None:
         _log("FedEx will not start.")
+        if menards_code != 0:
+            _log("Ship today finished, but Menards did not complete.")
+            return menards_code
         return us_code or 1
 
     lowes_ready = _lowes_saved(us_manifest)
     if lowes_ready is None:
         if ca_code != 0:
             _log("REMINDER: the CommerceHub Canada PDF pull failed earlier.")
+        if menards_code != 0:
+            _log("Ship today finished, but Menards did not complete.")
+            return menards_code
         _log("Ship today finished.")
         return 0
     if not lowes_ready:
+        if menards_code != 0:
+            _log("Ship today finished, but Menards did not complete.")
+            return menards_code
         return 1
 
     code = _run("FedEx batch", [py, str(_HERE / "run_fedex_batch.py")], _HERE)
@@ -208,6 +248,9 @@ def main() -> int:
         return code
     if ca_code != 0:
         _log("REMINDER: the CommerceHub Canada PDF pull failed earlier. Pull Canada again from menu 0.")
+    if menards_code != 0:
+        _log("Ship today finished, but Menards did not complete.")
+        return menards_code
     _log("Ship today finished.")
     return 0
 

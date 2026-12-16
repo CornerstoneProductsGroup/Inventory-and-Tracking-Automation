@@ -25,7 +25,7 @@ echo   I  Inventory ^(submenu^)
 echo   R  Invoice Reports ^(submenu^)
 echo   9  Custom Invoice Report Date ^(pick retailer, then enter date^)
 echo   P  FedEx Pickups ^(schedule next-day Ground pickups — Warehouse / Post Protector^)
-echo   M  Ship today ^(US CommerceHub PDF/CSV, Canada PDF, then FedEx^)
+echo   M  Ship today ^(CommerceHub, Menards New Orders, then FedEx^)
 echo.
 echo Invoice reports need commercehub_invoice_export.py in "invoice report" folder.
 echo.
@@ -48,7 +48,7 @@ goto MAIN_MENU
 
 :OPT_M
 echo.
-echo Ship today — US CommerceHub PDF and CSV, Canada PDF, then FedEx if Lowe's saved
+echo Ship today — US CommerceHub PDF and CSV, Canada PDF, Menards New Orders, then FedEx if Lowe's saved
 echo WorldShip and SPS are not part of this option.
 echo.
 pushd "%~dp0Inventory Submissions"
@@ -149,10 +149,14 @@ echo   Pull Orders
 echo ============================================================
 echo   1  Run
 echo   2  Dry runs
+echo   3  Menards
+echo   4  Menards dry run
 echo   0  Back to main menu
 echo.
-choice /C 012 /N /M "Press 0-2: "
-REM 0=1 1=2 2=3
+choice /C 01234 /N /M "Press 0-4: "
+REM 0=1 1=2 2=3 3=4 4=5
+if errorlevel 5 goto PULL_MENARDS_DRY
+if errorlevel 4 goto PULL_MENARDS
 if errorlevel 3 goto PULL_DRY
 if errorlevel 2 goto PULL_RUN
 if errorlevel 1 goto MAIN_MENU
@@ -165,6 +169,26 @@ goto RUN
 :PULL_DRY
 set "EXTRA_ARGS=--pull-orders-only --pull-orders-dry-run"
 goto RUN
+
+:PULL_MENARDS
+echo.
+echo Menards — sign in, open New Orders, close when nothing is waiting
+echo.
+pushd "%~dp0Order Pulls"
+"%RUNNER%" "menards_pull.py"
+set "ERR=!ERRORLEVEL!"
+popd
+goto DONE
+
+:PULL_MENARDS_DRY
+echo.
+echo Menards dry run — sign in, open New Orders, close when nothing is waiting
+echo.
+pushd "%~dp0Order Pulls"
+"%RUNNER%" "menards_pull.py" --dry-run
+set "ERR=!ERRORLEVEL!"
+popd
+goto DONE
 
 :OPT_1
 set "EXTRA_ARGS=--with-vendor-emails --invoice-report-modes all --run-grainger-all --with-fedex-pickup"
@@ -184,14 +208,16 @@ echo.
 echo ============================================================
 echo   Custom Invoice Report Date
 echo ============================================================
-echo   1  All ^(Depot, Lowe's, Tractor Supply^)
+echo   1  All ^(Depot, Lowe's, Tractor Supply, Grainger^)
 echo   2  Depot
 echo   3  Lowe's
 echo   4  Tractor Supply
+echo   5  Grainger
 echo   0  Back to main menu
 echo.
-choice /C 01234 /N /M "Press 0-4: "
-REM 0=1 1=2 2=3 3=4 4=5
+choice /C 012345 /N /M "Press 0-5: "
+REM 0=1 1=2 2=3 3=4 4=5 5=6
+if errorlevel 6 goto IR9_GRAINGER
 if errorlevel 5 goto IR9_TRACTOR
 if errorlevel 4 goto IR9_LOWES
 if errorlevel 3 goto IR9_DEPOT
@@ -224,6 +250,10 @@ goto IR9_PROMPT_DATE
 
 :IR9_TRACTOR
 set "IR9_MODE=tractor"
+goto IR9_PROMPT_DATE
+
+:IR9_GRAINGER
+set "IR9_MODE=grainger"
 goto IR9_PROMPT_DATE
 
 :SUBMENU_TRACKING
@@ -326,17 +356,19 @@ echo.
 echo ============================================================
 echo   Invoice Reports
 echo ============================================================
-echo   1  All ^(Depot, Lowe's, Tractor Supply — previous business day^)
+echo   1  All ^(Depot, Lowe's, Tractor Supply, Grainger — previous business day^)
 echo   2  CommerceHub ALL ^(Depot + Lowe's^)
 echo   3  Depot
 echo   4  Lowe's
 echo   5  Tractor Supply
-echo   6  Amazon ^(Seller Central Deferred Transaction CSV to Input share^)
+echo   6  Grainger
+echo   7  Amazon ^(Seller Central Deferred Transaction CSV to Input share^)
 echo   0  Back to main menu
 echo.
-choice /C 0123456 /N /M "Press 0-6: "
-REM 0=1 1=2 2=3 3=4 4=5 5=6 6=7
-if errorlevel 7 goto IR_AMAZON
+choice /C 01234567 /N /M "Press 0-7: "
+REM 0=1 1=2 2=3 3=4 4=5 5=6 6=7 7=8
+if errorlevel 8 goto IR_AMAZON
+if errorlevel 7 goto IR_GRAINGER
 if errorlevel 6 goto IR_TRACTOR
 if errorlevel 5 goto IR_LOWES
 if errorlevel 4 goto IR_DEPOT
@@ -363,6 +395,10 @@ goto RUN
 
 :IR_TRACTOR
 set "EXTRA_ARGS=--invoice-report-only --invoice-report-modes tractor"
+goto RUN
+
+:IR_GRAINGER
+set "EXTRA_ARGS=--invoice-report-only --invoice-report-modes grainger"
 goto RUN
 
 :IR_AMAZON

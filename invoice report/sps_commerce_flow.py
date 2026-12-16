@@ -3468,12 +3468,14 @@ async def run_sps_tractor_transactions_and_advanced_search(
     nav_timeout_ms: int = 120_000,
     download_timeout_ms: int = 600_000,
     log,
+    include_tractor: bool = True,
+    include_grainger: bool = True,
 ) -> tuple[Path | None, Path | None]:
     """
-    New tab: SPS login → transactions → Advanced Search → Tractor Supply invoice CSV,
-    then the same search with Partner Grainger (date and Document Type left as set).
-    Returns ``(tractor_raw, grainger_raw)``. Either path is ``None`` when that partner
-    has zero matching invoices.
+    New tab: SPS login → transactions → Advanced Search. Tractor Supply runs first when
+    ``include_tractor`` is set, then Grainger. Grainger-only leaves the date and
+    Document Type to be filled for that partner. Returns ``(tractor_raw, grainger_raw)``.
+    Either path is ``None`` when that partner has zero matching invoices.
 
     If Grainger fails after Tractor Supply downloaded, raises ``SpsGraingerInvoiceError``
     with ``tractor_raw`` still set.
@@ -3496,35 +3498,40 @@ async def run_sps_tractor_transactions_and_advanced_search(
         await open_advanced_search_panel(
             page, step_timeout_ms=min(180_000, nav_timeout_ms), log=log
         )
-        log("SPS Commerce: running Tractor Supply invoice search and CSV export…")
-        tractor_raw = await run_tractor_sps_search_and_download_csv(
-            page,
-            report_day=report_day,
-            download_dir=download_dir,
-            nav_timeout_ms=nav_timeout_ms,
-            download_timeout_ms=download_timeout_ms,
-            log=log,
-        )
-        log("SPS Commerce: back to Advanced Search for Grainger invoices…")
-        await _sps_dismiss_success_download_toast(page, log)
-        await open_advanced_search_panel(
-            page, step_timeout_ms=min(180_000, nav_timeout_ms), log=log
-        )
-        try:
-            grainger_raw = await run_tractor_sps_search_and_download_csv(
+        if include_tractor:
+            log("SPS Commerce: running Tractor Supply invoice search and CSV export…")
+            tractor_raw = await run_tractor_sps_search_and_download_csv(
                 page,
                 report_day=report_day,
                 download_dir=download_dir,
                 nav_timeout_ms=nav_timeout_ms,
                 download_timeout_ms=download_timeout_ms,
                 log=log,
-                partner_name="Grainger",
-                raw_prefix="_sps_grainger_raw",
-                keep_date_and_document_type=True,
             )
-        except Exception as exc:
-            grainger_error = exc
-            log(f"SPS Commerce: Grainger invoice download failed: {exc}")
+        if include_grainger:
+            if include_tractor:
+                log("SPS Commerce: back to Advanced Search for Grainger invoices…")
+                await _sps_dismiss_success_download_toast(page, log)
+                await open_advanced_search_panel(
+                    page, step_timeout_ms=min(180_000, nav_timeout_ms), log=log
+                )
+            else:
+                log("SPS Commerce: running Grainger invoice search and CSV export…")
+            try:
+                grainger_raw = await run_tractor_sps_search_and_download_csv(
+                    page,
+                    report_day=report_day,
+                    download_dir=download_dir,
+                    nav_timeout_ms=nav_timeout_ms,
+                    download_timeout_ms=download_timeout_ms,
+                    log=log,
+                    partner_name="Grainger",
+                    raw_prefix="_sps_grainger_raw",
+                    keep_date_and_document_type=include_tractor,
+                )
+            except Exception as exc:
+                grainger_error = exc
+                log(f"SPS Commerce: Grainger invoice download failed: {exc}")
     finally:
         await asyncio.sleep(2.0)
         try:

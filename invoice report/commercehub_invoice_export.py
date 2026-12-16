@@ -356,7 +356,7 @@ def resolve_run_mode(argv: list[str]) -> str:
         return _MENU_KEYS[env_c]
     for a in argv:
         s = a.strip().lower()
-        if s in ("all", "depot", "lowes", "tractor", "retail"):
+        if s in ("all", "depot", "lowes", "tractor", "retail", "grainger"):
             return s
         if s in _MENU_KEYS:
             return _MENU_KEYS[s]
@@ -1122,6 +1122,71 @@ async def _run_tractor_standalone_browser(
             _log("SPS Tractor / Grainger browser closed.")
 
 
+async def _run_grainger_standalone_browser(
+    *,
+    download_dir: Path,
+    headless: bool,
+    report_day: date,
+) -> Path | None:
+    """SPS Grainger invoice only, so it can be watched without Tractor Supply."""
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=headless,
+            args=sps_chromium_launch_args(),
+        )
+        context = await browser.new_context(accept_downloads=True)
+        try:
+            load_project_dotenv()
+            load_sps_env_from_inventory_project(override=False)
+            sps_user = (os.environ.get("SPS_USERNAME") or "").strip()
+            sps_pass = (os.environ.get("SPS_PASSWORD") or "").strip()
+            if not sps_user or not sps_pass:
+                raise RuntimeError(
+                    "SPS_USERNAME or SPS_PASSWORD is still empty after loading env. "
+                    f"Put them in {_ENV_FILE} (exact names SPS_USERNAME and SPS_PASSWORD)."
+                )
+            grainger_raw: Path | None = None
+            grainger_error: BaseException | None = None
+            try:
+                _unused, grainger_raw = await run_sps_tractor_transactions_and_advanced_search(
+                    context,
+                    report_day=report_day,
+                    download_dir=download_dir,
+                    nav_timeout_ms=NAV_TIMEOUT_MS,
+                    download_timeout_ms=DOWNLOAD_TIMEOUT_MS,
+                    log=_log,
+                    include_tractor=False,
+                    include_grainger=True,
+                )
+            except SpsGraingerInvoiceError as exc:
+                grainger_raw = exc.grainger_raw
+                grainger_error = exc
+            if grainger_raw is None and grainger_error is not None:
+                _log(
+                    "Grainger (SPS): download failed, so no workbook was saved: "
+                    f"{grainger_error}"
+                )
+                raise grainger_error
+            out = _publish_sps_partner_invoice(
+                grainger_raw,
+                report_day,
+                label="Grainger (SPS)",
+                save_fn=save_grainger_invoice_csv,
+                review_tag="grainger:review",
+                print_tag="invoice:grainger",
+            )
+            if grainger_error is not None:
+                raise grainger_error
+            return out
+        except Exception:
+            await _failure_screenshot(context, None)
+            raise
+        finally:
+            await context.close()
+            await browser.close()
+            _log("SPS Grainger browser closed.")
+
+
 async def _run_commercehub_invoice_browser(
     *,
     run_depot: bool,
@@ -1169,7 +1234,7 @@ async def run_export(
 ) -> tuple[Path | None, Path | None, Path | None, Path | None]:
     load_project_dotenv()
     mode = mode.strip().lower()
-    allowed = frozenset({"all", "depot", "lowes", "tractor", "retail"})
+    allowed = frozenset({"all", "depot", "lowes", "tractor", "retail", "grainger"})
     if mode not in allowed:
         raise ValueError(f"Invalid run mode {mode!r}; expected one of {sorted(allowed)}")
 
@@ -1195,6 +1260,15 @@ async def run_export(
             report_day=day,
         )
         return None, None, tractor_path, grainger_path
+
+    if mode == "grainger":
+        _log("SPS Commerce / Grainger only.")
+        grainger_path = await _run_grainger_standalone_browser(
+            download_dir=download_dir,
+            headless=headless,
+            report_day=day,
+        )
+        return None, None, None, grainger_path
 
     if mode == "all":
         _log(
@@ -1298,7 +1372,7 @@ def main(argv: list[str] | None = None) -> None:
             _log("Tractor Supply (SPS): finished — no invoices for the report day (0 results).")
         if grainger_out is not None:
             _log(f"Done Grainger: {grainger_out}")
-        elif mode in ("tractor", "all") and grainger_out is None:
+        elif mode in ("tractor", "all", "grainger") and grainger_out is None:
             _log("Grainger (SPS): finished — no invoices for the report day (0 results).")
     except Exception as e:  # noqa: BLE001 — surface any failure to scheduler logs
         _log(f"ERROR: {e}")
