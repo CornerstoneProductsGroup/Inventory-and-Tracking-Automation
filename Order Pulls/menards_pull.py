@@ -696,7 +696,114 @@ def _dump_debug(page, html_path: Path = DEBUG_HTML, png_path: Path = DEBUG_PNG) 
         _log(f"Could not save the debug page: {exc}")
 
 
-def _sign_in(page, username: str, password: str) -> None:
+def _first_visible(locator):
+    try:
+        count = min(locator.count(), 8)
+    except Exception:
+        return None
+    for index in range(count):
+        node = locator.nth(index)
+        try:
+            if node.is_visible():
+                return node
+        except Exception:
+            continue
+    return None
+
+
+def _partner_access_portal(page) -> bool:
+    """PingOne launcher shown after sign-on, with the Partners application tile."""
+    url = page.url.lower()
+    if "greeting.html" in url:
+        return False
+    text = _body_text(page).lower()
+    if "partners access" in text:
+        return True
+    if "all applications" in text and "favorites" in text:
+        return True
+    return "partnerslogin.menard-inc.com" in url
+
+
+def _partners_tile(page):
+    """The application tile labeled Partners. The header says Menards Partners, so match that word alone."""
+    for frame in _frames(page):
+        for role in ("link", "button"):
+            node = _first_visible(frame.get_by_role(role, name=re.compile(r"^partners$", re.I)))
+            if node is not None:
+                return node
+        node = _first_visible(frame.get_by_text(re.compile(r"^\s*partners\s*$", re.I)))
+        if node is not None:
+            return node
+    return None
+
+
+def _follow_click(page, node):
+    """Click a tile. PingOne opens the application in a new tab."""
+    context = page.context
+    before = {id(item) for item in context.pages}
+    url_before = page.url
+    opened = None
+    try:
+        with context.expect_page(timeout=10_000) as popped:
+            node.click(timeout=8_000)
+        opened = popped.value
+    except Exception:
+        page.wait_for_timeout(1_500)
+        for item in context.pages:
+            if id(item) not in before:
+                opened = item
+                break
+        if opened is None and page.url != url_before:
+            opened = page
+    if opened is None:
+        raise RuntimeError("The Partners tile did not open the Partners site.")
+    try:
+        opened.wait_for_load_state("domcontentloaded", timeout=60_000)
+        opened.bring_to_front()
+    except Exception:
+        pass
+    _log(f"Partners tile opened {opened.url}.")
+    return opened
+
+
+def _open_partners_app(page):
+    _log("Menards Partner Access is open. Clicking the Partners tile.")
+    tile = _partners_tile(page)
+    if tile is None:
+        _dump_debug(page)
+        raise RuntimeError("The Partner Access page is open, but the Partners tile was not found.")
+    targets = []
+    card = tile.locator(
+        "xpath=ancestor-or-self::*[self::a or self::button or @role='link' or @role='button'][1]"
+    )
+    try:
+        if card.count():
+            targets.append(card.first)
+    except Exception:
+        pass
+    targets.append(tile)
+    try:
+        parent = tile.locator("xpath=..")
+        if parent.count():
+            targets.append(parent.first)
+    except Exception:
+        pass
+    last_error: Exception | None = None
+    for target in targets:
+        try:
+            opened = _follow_click(page, target)
+        except Exception as exc:
+            last_error = exc
+            continue
+        if opened is not page or not _partner_access_portal(opened):
+            return opened
+    _dump_debug(page)
+    raise RuntimeError(
+        "Clicked the Partners tile on Partner Access, but the Partners site did not open."
+    ) from last_error
+
+
+def _sign_in(page, username: str, password: str):
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
     page.wait_for_selector("#username", timeout=60_000)
     page.fill("#username", username)
@@ -714,12 +821,27 @@ def _sign_in(page, username: str, password: str) -> None:
             login_visible = sign_on.count() > 0 and sign_on.first.is_visible()
         except Exception:
             login_visible = "signon" in url or "pingone.com" in url
+        if _partner_access_portal(page) or "greeting.html" in url:
+            break
         if "signon" not in url and "pingone.com" not in url and not login_visible:
             break
         if elapsed in (15_000, 45_000, 90_000):
             _log("Still on the Menards sign-on page. Finish any extra prompt in the browser.")
     else:
         raise RuntimeError("Menards sign-on did not finish. Check MENARDS_USERNAME and MENARDS_PASSWORD.")
+    for _ in range(15):
+        if "greeting.html" in page.url.lower() or _partner_access_portal(page):
+            break
+        page.wait_for_timeout(1_000)
+    if _partner_access_portal(page):
+        page = _open_partners_app(page)
+    for _ in range(20):
+        url = page.url.lower()
+        if "greeting.html" in url:
+            break
+        if "partners.menard-inc.com" in url and "login" not in url and "signon" not in url:
+            break
+        page.wait_for_timeout(1_000)
     if "greeting.html" not in page.url.lower():
         page.goto(GREETING_URL, wait_until="domcontentloaded", timeout=60_000)
     page.wait_for_timeout(800)
@@ -727,6 +849,7 @@ def _sign_in(page, username: str, password: str) -> None:
         _dump_debug(page)
         raise RuntimeError(f"Menards signed in but did not open the greeting page ({page.url}).")
     _log(f"Menards greeting page is open ({page.url}).")
+    return page
 
 
 def _open_new_orders(page) -> bool:
@@ -924,7 +1047,7 @@ def process_orders(*, dry_run: bool, headless: bool) -> int:
         page = context.pages[0] if context.pages else context.new_page()
         empty = False
         try:
-            _sign_in(page, username, password)
+            page = _sign_in(page, username, password)
             empty = _open_new_orders(page)
         finally:
             context.close()
