@@ -1945,7 +1945,11 @@ def _save_shipping_labels(app, main, *, stop_before_print: bool = False) -> int:
 
 
 def _open_batch_import_with_alt_keys(main) -> None:
-    """Alt, then I, then I, then B. Three seconds between each key."""
+    """Alt, then I, then I, then B. Three seconds between each key.
+
+    WorldShip's underlined letters only respond to a real key press. A typed
+    character is ignored, which leaves the tab letters on screen.
+    """
     from pywinauto.keyboard import send_keys
 
     steps = (
@@ -1959,7 +1963,10 @@ def _open_batch_import_with_alt_keys(main) -> None:
             _log("Waiting 3s before the next key…")
             time.sleep(3)
         _log(f"Sending {label}.")
-        send_keys(keys)
+        if label == "Alt":
+            send_keys(keys)
+        else:
+            send_keys(keys, vk_packet=False)
 
 
 def run_worldship_batch_import_start(
