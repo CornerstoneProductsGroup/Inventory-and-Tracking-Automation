@@ -25,7 +25,7 @@ echo   I  Inventory ^(submenu^)
 echo   R  Invoice Reports ^(submenu^)
 echo   9  Custom Invoice Report Date ^(pick retailer, then enter date^)
 echo   P  FedEx Pickups ^(schedule next-day Ground pickups — Warehouse / Post Protector^)
-echo   M  Ship today ^(CommerceHub, Menards New Orders, then FedEx^)
+echo   M  Ship today ^(US CommerceHub PDF/CSV, Canada PDF, then FedEx^)
 echo.
 echo Invoice reports need commercehub_invoice_export.py in "invoice report" folder.
 echo.
@@ -48,7 +48,7 @@ goto MAIN_MENU
 
 :OPT_M
 echo.
-echo Ship today — US CommerceHub PDF and CSV, Canada PDF, Menards New Orders, then FedEx if Lowe's saved
+echo Ship today — US CommerceHub PDF and CSV, Canada PDF, then FedEx if Lowe's saved
 echo WorldShip and SPS are not part of this option.
 echo.
 pushd "%~dp0Inventory Submissions"
@@ -73,10 +73,12 @@ echo ============================================================
 echo   1  WorldShip Batch Import ^(CornerstoneMaster — default^)
 echo   2  UPS.com Online Batch ^(Depot / Special Order / Tractor^)
 echo   3  Export Tracking ^(Batch Export — Depot Shipments CSV^)
+echo   4  WorldShip Test ^(Alt, I, I, B^)
 echo   0  Back to main menu
 echo.
-choice /C 0123 /N /M "Press 0-3: "
-REM 0=1 1=2 2=3 3=4
+choice /C 01234 /N /M "Press 0-4: "
+REM 0=1 1=2 2=3 3=4 4=5
+if errorlevel 5 goto WORLDSHIP_TEST
 if errorlevel 4 goto WORLDSHIP_EXPORT
 if errorlevel 3 goto SUBMENU_UPS
 if errorlevel 2 goto WORLDSHIP_IMPORT
@@ -90,6 +92,16 @@ goto RUN
 :WORLDSHIP_IMPORT
 set "EXTRA_ARGS=--worldship-import-only"
 goto RUN
+
+:WORLDSHIP_TEST
+echo.
+echo WorldShip test — Alt, I, I, B, then Process shipments automatically, then the regular import
+echo.
+pushd "%~dp0Inventory Submissions"
+"%RUNNER%" "run_worldship_import.py" --alt-keys
+set "ERR=!ERRORLEVEL!"
+popd
+goto DONE
 
 :SUBMENU_UPS
 cls

@@ -1937,10 +1937,36 @@ def _save_shipping_labels(app, main, *, stop_before_print: bool = False) -> int:
     return saved
 
 
-def run_worldship_batch_import_start(*, stop_before_print: bool = False) -> WorldShipBatchImportResult:
+def _open_batch_import_with_alt_keys(main) -> None:
+    """Alt, I, I, B. Works from Home, Tools, or Import/Export. One second between keys."""
+    from pywinauto.keyboard import send_keys
+
+    _focus_main_window(main)
+    steps = (
+        ("Alt", "{VK_MENU down}{VK_MENU up}"),
+        ("I", "i"),
+        ("I", "i"),
+        ("B", "b"),
+    )
+    for index, (label, keys) in enumerate(steps):
+        if index:
+            _log("Waiting 1s before the next key…")
+            time.sleep(1)
+        _log(f"Sending {label}.")
+        send_keys(keys)
+
+
+def run_worldship_batch_import_start(
+    *,
+    stop_before_print: bool = False,
+    open_with_alt_keys: bool = False,
+) -> WorldShipBatchImportResult:
     """
     WorldShip: Import-Export → Batch Import → auto-process → preview Next →
     Smart Pickup Yes → wait for processing → save each label from CornerstoneMaster.
+
+    open_with_alt_keys uses Alt, I, I, B to open Batch Import, then the same
+    steps as the regular import.
     """
     from automation.worldship_label_config import processing_timeout_s
     from automation.worldship_label_work_plan import validate_worldship_import_preflight
@@ -1966,33 +1992,36 @@ def run_worldship_batch_import_start(*, stop_before_print: bool = False) -> Worl
         import_export_panel_active,
     )
 
-    fast_ribbon = _fast_ribbon_clicks_enabled(main)
-    if fast_ribbon:
-        _log("Fast import pacing enabled (calibrated ribbon / Remote Workstation).")
-
-    if not _worldship_already_foreground(main):
-        _focus_main_window(main)
-
-    ie_active = import_export_panel_active(main, fast=fast_ribbon)
-    wizard_open = batch_import_wizard_open(main, app=app)
-
-    if wizard_open:
-        _log("Batch Import wizard already open — skipping ribbon wait.")
-    elif ie_active:
-        after_fg_s = _import_pacing_s("WORLDSHIP_AFTER_FOREGROUND_S", 1.5, 0.08, main)
-        if after_fg_s > 0:
-            _log(
-                f"Import-Export already active — brief pause ({after_fg_s:.2f}s) "
-                f"before Batch Import…"
-            )
-            time.sleep(after_fg_s)
+    if open_with_alt_keys:
+        _log("WorldShip test: opening Batch Import with Alt, I, I, B.")
+        _open_batch_import_with_alt_keys(main)
     else:
-        after_fg_s = _import_pacing_s("WORLDSHIP_AFTER_FOREGROUND_S", 1.5, 0.4, main)
-        if after_fg_s > 0:
-            _log(f"Waiting {after_fg_s:.1f}s after foreground before Import-Export tab…")
-            time.sleep(after_fg_s)
+        fast_ribbon = _fast_ribbon_clicks_enabled(main)
+        if fast_ribbon:
+            _log("Fast import pacing enabled (calibrated ribbon / Remote Workstation).")
 
-    click_batch_import(main, log=_log, app=app)
+        if not _worldship_already_foreground(main):
+            _focus_main_window(main)
+
+        ie_active = import_export_panel_active(main, fast=fast_ribbon)
+        wizard_open = batch_import_wizard_open(main, app=app)
+        if wizard_open:
+            _log("Batch Import wizard already open — skipping ribbon wait.")
+        elif ie_active:
+            after_fg_s = _import_pacing_s("WORLDSHIP_AFTER_FOREGROUND_S", 1.5, 0.08, main)
+            if after_fg_s > 0:
+                _log(
+                    f"Import-Export already active — brief pause ({after_fg_s:.2f}s) "
+                    f"before Batch Import…"
+                )
+                time.sleep(after_fg_s)
+        else:
+            after_fg_s = _import_pacing_s("WORLDSHIP_AFTER_FOREGROUND_S", 1.5, 0.4, main)
+            if after_fg_s > 0:
+                _log(f"Waiting {after_fg_s:.1f}s after foreground before Import-Export tab…")
+                time.sleep(after_fg_s)
+
+        click_batch_import(main, log=_log, app=app)
 
     after_batch_open_s = _import_pacing_s("WORLDSHIP_AFTER_BATCH_IMPORT_OPEN_S", 2.5, 0.0, main)
     if after_batch_open_s > 0:

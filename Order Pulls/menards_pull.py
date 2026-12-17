@@ -1,5 +1,5 @@
 """
-Menards Partners check for menu M (Ship today).
+Menards Partners check for menu 0 (Menards and Menards dry run).
 
 Signs in, opens the greeting page, then Orders > New Orders. When that page
 says there are no new orders to accept, the browser closes.
@@ -712,29 +712,45 @@ def _first_visible(locator):
 
 
 def _partner_access_portal(page) -> bool:
-    """PingOne launcher shown after sign-on, with the Partners application tile."""
+    """PingOne launcher at /myapps, with the Partners application tile."""
     url = page.url.lower()
-    if "greeting.html" in url:
+    if "greeting.html" in url or "/signon" in url:
         return False
+    if "/myapps" in url or "partnerslogin.menard-inc.com" in url:
+        return True
     text = _body_text(page).lower()
     if "partners access" in text:
         return True
-    if "all applications" in text and "favorites" in text:
-        return True
-    return "partnerslogin.menard-inc.com" in url
+    return "all applications" in text and "favorites" in text
 
 
-def _partners_tile(page):
-    """The application tile labeled Partners. The header says Menards Partners, so match that word alone."""
+def _partners_targets(page) -> list:
+    """Click the Partners icon. The word under it is a label, and the header is Menards Partners."""
+    found = []
+    seen: set[int] = set()
+
+    def add(node) -> None:
+        if node is None:
+            return
+        key = id(node)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(node)
+
     for frame in _frames(page):
+        label = _first_visible(frame.get_by_text(re.compile(r"^\s*partners\s*$", re.I)))
+        if label is not None:
+            card = label.locator("xpath=ancestor::*[.//img or .//button or .//a][1]")
+            try:
+                if card.count():
+                    add(_first_visible(card.locator("img, button, a, [role='button'], [role='link']")))
+            except Exception:
+                pass
+            add(label)
         for role in ("link", "button"):
-            node = _first_visible(frame.get_by_role(role, name=re.compile(r"^partners$", re.I)))
-            if node is not None:
-                return node
-        node = _first_visible(frame.get_by_text(re.compile(r"^\s*partners\s*$", re.I)))
-        if node is not None:
-            return node
-    return None
+            add(_first_visible(frame.get_by_role(role, name=re.compile(r"^partners$", re.I))))
+    return found
 
 
 def _follow_click(page, node):
@@ -745,7 +761,7 @@ def _follow_click(page, node):
     opened = None
     try:
         with context.expect_page(timeout=10_000) as popped:
-            node.click(timeout=8_000)
+            node.click(timeout=8_000, force=True)
         opened = popped.value
     except Exception:
         page.wait_for_timeout(1_500)
@@ -766,28 +782,70 @@ def _follow_click(page, node):
     return opened
 
 
+def _click_partners_icon(page):
+    """The green M above the Partners label is the control. The word itself does not launch the app."""
+    label = None
+    for frame in _frames(page):
+        label = _first_visible(frame.get_by_text(re.compile(r"^\s*partners\s*$", re.I)))
+        if label is not None:
+            break
+    if label is None:
+        raise RuntimeError("The Partners label is not on the Partner Access page.")
+    box = label.bounding_box()
+    if not box:
+        raise RuntimeError("The Partners label has no position on the page.")
+    x = box["x"] + box["width"] / 2
+    context = page.context
+    last_page = page
+    for offset in (32, 52, 72):
+        y = box["y"] - offset
+        if y < 1:
+            continue
+        before = {id(item) for item in context.pages}
+        url_before = page.url
+        opened = None
+        try:
+            with context.expect_page(timeout=8_000) as popped:
+                page.mouse.click(x, y)
+            opened = popped.value
+        except Exception:
+            page.wait_for_timeout(800)
+            for item in context.pages:
+                if id(item) not in before:
+                    opened = item
+                    break
+            if opened is None and page.url != url_before:
+                opened = page
+        if opened is None:
+            continue
+        try:
+            opened.wait_for_load_state("domcontentloaded", timeout=60_000)
+            opened.bring_to_front()
+        except Exception:
+            pass
+        _log(f"Partners icon opened {opened.url}.")
+        if opened is not page or not _partner_access_portal(opened):
+            return opened
+        last_page = opened
+    return last_page
+
+
 def _open_partners_app(page):
-    _log("Menards Partner Access is open. Clicking the Partners tile.")
-    tile = _partners_tile(page)
-    if tile is None:
+    _log("Menards Partner Access is open. Clicking the Partners icon.")
+    try:
+        page.get_by_text(re.compile(r"^\s*partners\s*$", re.I)).first.wait_for(state="visible", timeout=20_000)
+    except Exception:
+        page.wait_for_timeout(1_000)
+    try:
+        opened = _click_partners_icon(page)
+        if opened is not page or not _partner_access_portal(opened):
+            return opened
+    except Exception as exc:
+        _log(f"Partners icon click did not leave Partner Access ({exc}).")
+    targets = _partners_targets(page)
+    if not targets:
         _dump_debug(page)
         raise RuntimeError("The Partner Access page is open, but the Partners tile was not found.")
-    targets = []
-    card = tile.locator(
-        "xpath=ancestor-or-self::*[self::a or self::button or @role='link' or @role='button'][1]"
-    )
-    try:
-        if card.count():
-            targets.append(card.first)
-    except Exception:
-        pass
-    targets.append(tile)
-    try:
-        parent = tile.locator("xpath=..")
-        if parent.count():
-            targets.append(parent.first)
-    except Exception:
-        pass
     last_error: Exception | None = None
     for target in targets:
         try:
@@ -803,13 +861,30 @@ def _open_partners_app(page):
     ) from last_error
 
 
+def _login_form_visible(page) -> bool:
+    try:
+        box = page.locator("#username")
+        return box.count() > 0 and box.first.is_visible()
+    except Exception:
+        return False
+
+
 def _sign_in(page, username: str, password: str):
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
-    page.wait_for_selector("#username", timeout=60_000)
-    page.fill("#username", username)
-    page.fill("#password", password)
-    page.get_by_role("button", name="Sign On").click()
-    _log("Menards sign-on submitted.")
+    # A saved session skips the form and lands on the Partner Access portal.
+    for _ in range(20):
+        if _partner_access_portal(page) or "greeting.html" in page.url.lower() or _login_form_visible(page):
+            break
+        page.wait_for_timeout(500)
+    if _partner_access_portal(page):
+        _log("Menards is already signed in on Partner Access.")
+    elif "greeting.html" not in page.url.lower():
+        if not _login_form_visible(page):
+            page.locator("#username").first.wait_for(state="visible", timeout=30_000)
+        page.fill("#username", username)
+        page.fill("#password", password)
+        page.get_by_role("button", name="Sign On").click()
+        _log("Menards sign-on submitted.")
     deadline_ms = 180_000
     elapsed = 0
     while elapsed < deadline_ms:

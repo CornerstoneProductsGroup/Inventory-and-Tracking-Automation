@@ -28,7 +28,7 @@ a WORKFLOW RUN SUMMARY lists skipped steps (e.g. empty Rithum queues) and all er
 Use --invoice-report-only to run only phase 0 (combine with --invoice-report-modes).
 Use --invoice-report-date YYYY-MM-DD (or MM/DD/YYYY) for a custom invoice report day (Depot, Lowe's, Tractor, Grainger).
 Use --tracking-invoicing-only to skip inventories and run tracking lanes only.
-Use --pull-orders-only to run only the morning order pull (CommerceHub PDF/CSV, SPS Tractor/Grainger, then Menards New Orders).
+Use --pull-orders-only to run only the morning order pull (CommerceHub PDF/CSV, then SPS Tractor/Grainger).
 Use --fedex-batch-only to run only FedEx batch shipping (Lowe's CSV upload + labels).
 Use --worldship-import-only to run only UPS WorldShip batch import (CornerstoneMaster labels).
 Use --worldship-export-only to run only UPS WorldShip batch export (Depot Shipments tracking CSV).
@@ -718,17 +718,14 @@ def main() -> int:
         "--pull-orders-only",
         action="store_true",
         help=(
-            "Run only the morning order pull in Order Pulls/ (CommerceHub PDF/CSV, "
-            "SPS Tractor/Grainger, then Menards New Orders). Not part of All Steps unless you add it there later."
+            "Run only the morning order pull in Order Pulls/ (CommerceHub PDF/CSV, then "
+            "SPS Tractor/Grainger). Not part of All Steps unless you add it there later."
         ),
     )
     parser.add_argument(
         "--pull-orders-dry-run",
         action="store_true",
-        help=(
-            "With --pull-orders-only, list CommerceHub files and SPS orders without downloading. "
-            "Menards still opens New Orders."
-        ),
+        help="With --pull-orders-only, list CommerceHub files and SPS orders without downloading.",
     )
     parser.add_argument(
         "--worldship-import-only",
@@ -1009,7 +1006,7 @@ def main() -> int:
         print(
             "\n"
             + "=" * 60
-            + "\nPull Orders — CommerceHub PDF/CSV, SPS Tractor/Grainger, then Menards New Orders"
+            + "\nPull Orders — CommerceHub PDF/CSV, then SPS Tractor/Grainger"
             + (" (DRY RUN)" if dry else "")
             + "\n"
             + "=" * 60

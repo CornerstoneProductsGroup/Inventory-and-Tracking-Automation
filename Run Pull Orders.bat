@@ -7,7 +7,7 @@ set "RUNNER=python"
 if exist "%INV_PY%" set "RUNNER=%INV_PY%"
 
 echo.
-echo Pull Orders — CommerceHub PDF/CSV (US, then Canada), SPS Tractor/Grainger, then Menards New Orders
+echo Pull Orders — CommerceHub PDF/CSV (US, then Canada), then SPS Tractor/Grainger
 echo.
 "%RUNNER%" "run_pull_orders.py" %*
 set "ERR=%ERRORLEVEL%"

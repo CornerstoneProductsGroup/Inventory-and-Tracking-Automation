@@ -36,6 +36,11 @@ def main() -> int:
         action="store_true",
         help="Save LabelPDF rows, then leave WorldShip open to print Label1 rows on its own.",
     )
+    parser.add_argument(
+        "--alt-keys",
+        action="store_true",
+        help="Open Batch Import with Alt, I, I, B, then continue the regular import.",
+    )
     args = parser.parse_args()
 
     os.chdir(_HERE)
@@ -56,7 +61,10 @@ def main() -> int:
     from automation.worldship_batch_import import run_worldship_batch_import_start
 
     try:
-        result = run_worldship_batch_import_start(stop_before_print=args.stop_before_print)
+        result = run_worldship_batch_import_start(
+            stop_before_print=args.stop_before_print,
+            open_with_alt_keys=args.alt_keys,
+        )
     except Exception as exc:
         print(f"[worldship] ERROR: {exc}", flush=True)
         return 1
