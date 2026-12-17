@@ -1945,7 +1945,7 @@ def _save_shipping_labels(app, main, *, stop_before_print: bool = False) -> int:
 
 
 def _open_batch_import_with_alt_keys(main) -> None:
-    """Alt, then I, then I, then B. Three seconds between each key.
+    """Alt, then I, then I, then B. 1.5 seconds between each key.
 
     WorldShip's underlined letters only respond to a real key press. A typed
     character is ignored, which leaves the tab letters on screen.
@@ -1960,8 +1960,8 @@ def _open_batch_import_with_alt_keys(main) -> None:
     )
     for index, (label, keys) in enumerate(steps):
         if index:
-            _log("Waiting 3s before the next key…")
-            time.sleep(3)
+            _log("Waiting 1.5s before the next key…")
+            time.sleep(1.5)
         _log(f"Sending {label}.")
         if label == "Alt":
             send_keys(keys)
@@ -2042,12 +2042,16 @@ def run_worldship_batch_import_start(
 
         click_batch_import(main, log=_log, app=app)
 
-    after_batch_open_s = _import_pacing_s("WORLDSHIP_AFTER_BATCH_IMPORT_OPEN_S", 2.5, 0.0, main)
-    if after_batch_open_s > 0:
-        _log(f"Waiting {after_batch_open_s:.1f}s for Batch Import wizard…")
-        time.sleep(after_batch_open_s)
+    if open_with_alt_keys:
+        _log("Waiting 4s after B before Process shipments automatically…")
+        time.sleep(4)
     else:
-        _log("Waiting for Batch Import wizard…")
+        after_batch_open_s = _import_pacing_s("WORLDSHIP_AFTER_BATCH_IMPORT_OPEN_S", 2.5, 0.0, main)
+        if after_batch_open_s > 0:
+            _log(f"Waiting {after_batch_open_s:.1f}s for Batch Import wizard…")
+            time.sleep(after_batch_open_s)
+        else:
+            _log("Waiting for Batch Import wizard…")
     wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
 
     _log(f"Ensuring {AUTO_PROCESS_LABEL!r} is checked…")
