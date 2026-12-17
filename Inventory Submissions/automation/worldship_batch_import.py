@@ -731,6 +731,55 @@ def _wait_for_batch_import_wizard(app, main, *, timeout_s: float = 8.0):
     return main
 
 
+def _click_process_shipments_now() -> bool:
+    """Click the auto-process checkbox by its label. No UI Automation walk."""
+    import win32con
+    import win32gui
+
+    hint = "process shipments automatically"
+    found: list[int] = []
+
+    def _child(child, _):
+        try:
+            text = (win32gui.GetWindowText(child) or "").lower().replace("&", "")
+            if hint in text:
+                found.append(child)
+                return False
+        except Exception:
+            pass
+        return True
+
+    def _top(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            title = (win32gui.GetWindowText(hwnd) or "").lower().replace("&", "")
+            if hint in title:
+                found.append(hwnd)
+                return False
+            win32gui.EnumChildWindows(hwnd, _child, None)
+            if found:
+                return False
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(_top, None)
+    except Exception:
+        return False
+    if not found:
+        return False
+    box = found[0]
+    try:
+        checked = win32gui.SendMessage(box, win32con.BM_GETCHECK, 0, 0)
+        if checked != win32con.BST_CHECKED:
+            win32gui.SendMessage(box, win32con.BM_CLICK, 0, 0)
+        return True
+    except Exception:
+        return False
+
+
 def _ensure_checkbox_checked_win32(hwnd: int, label: str) -> bool:
     """Check a dialog checkbox via Win32 (fast over RDP; no UIA tree walk)."""
     import win32con
@@ -2042,9 +2091,16 @@ def run_worldship_batch_import_start(
 
         click_batch_import(main, log=_log, app=app)
 
+    wizard = None
     if open_with_alt_keys:
         _log("Waiting 4s after B before Process shipments automatically…")
         time.sleep(4)
+        if _click_process_shipments_now():
+            _log("Checked Process shipments automatically.")
+        else:
+            _log(f"Ensuring {AUTO_PROCESS_LABEL!r} is checked…")
+            wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
+            _ensure_checkbox_checked(wizard, AUTO_PROCESS_LABEL, timeout_s=5)
     else:
         after_batch_open_s = _import_pacing_s("WORLDSHIP_AFTER_BATCH_IMPORT_OPEN_S", 2.5, 0.0, main)
         if after_batch_open_s > 0:
@@ -2052,10 +2108,12 @@ def run_worldship_batch_import_start(
             time.sleep(after_batch_open_s)
         else:
             _log("Waiting for Batch Import wizard…")
-    wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
+        wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
+        _log(f"Ensuring {AUTO_PROCESS_LABEL!r} is checked…")
+        _ensure_checkbox_checked(wizard, AUTO_PROCESS_LABEL, timeout_s=5)
 
-    _log(f"Ensuring {AUTO_PROCESS_LABEL!r} is checked…")
-    _ensure_checkbox_checked(wizard, AUTO_PROCESS_LABEL, timeout_s=5)
+    if wizard is None:
+        wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
 
     before_next_s = _import_pacing_s("WORLDSHIP_BEFORE_NEXT_WAIT_S", 0.75, 0.35, main)
     if before_next_s > 0:
