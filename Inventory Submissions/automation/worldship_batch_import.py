@@ -414,8 +414,10 @@ def _wait_until_import_export_ready(app, *, timeout_s: float, poll_interval_s: f
     )
 
 
-def _resolve_main_window(app, *, cold_start: bool):
+def _resolve_main_window(app, *, cold_start: bool, skip_ready_check: bool = False):
     """Return the main WorldShip window; skip long waits when already loaded."""
+    if skip_ready_check:
+        return app.window(title_re=WORLDSHIP_TITLE_RE)
     _dismiss_blocking_dialogs_once()
     _bring_worldship_to_front(app)
     if _import_export_tab_ready(app, fast=True):
@@ -494,7 +496,9 @@ def _require_pywinauto():
         ) from exc
 
 
-def _connect_or_start(app_factory, *, startup_timeout_s: float) -> tuple[object, bool]:
+def _connect_or_start(
+    app_factory, *, startup_timeout_s: float, skip_ready_check: bool = False
+) -> tuple[object, bool]:
     """
     Return (app, cold_start).
 
@@ -517,6 +521,9 @@ def _connect_or_start(app_factory, *, startup_timeout_s: float) -> tuple[object,
             _log("Connecting to running WorldShip window…")
         app = _connect()
         _bring_worldship_to_front(app)
+        if skip_ready_check:
+            _log("Connected — WorldShip is in front. Starting now.")
+            return app, False
         if _import_export_tab_ready(app, fast=True):
             _log("Connected — WorldShip is open and Import-Export is active.")
             return app, False
@@ -1938,10 +1945,9 @@ def _save_shipping_labels(app, main, *, stop_before_print: bool = False) -> int:
 
 
 def _open_batch_import_with_alt_keys(main) -> None:
-    """Alt, I, I, B. Works from Home, Tools, or Import/Export. One second between keys."""
+    """Alt, then I, then I, then B. Three seconds between each key."""
     from pywinauto.keyboard import send_keys
 
-    _focus_main_window(main)
     steps = (
         ("Alt", "{VK_MENU down}{VK_MENU up}"),
         ("I", "i"),
@@ -1950,8 +1956,8 @@ def _open_batch_import_with_alt_keys(main) -> None:
     )
     for index, (label, keys) in enumerate(steps):
         if index:
-            _log("Waiting 1s before the next key…")
-            time.sleep(1)
+            _log("Waiting 3s before the next key…")
+            time.sleep(3)
         _log(f"Sending {label}.")
         send_keys(keys)
 
@@ -1980,8 +1986,14 @@ def run_worldship_batch_import_start(
     Application, _ = _require_pywinauto()
     startup_timeout_s = _startup_timeout_s()
 
-    app, cold_start = _connect_or_start(Application, startup_timeout_s=startup_timeout_s)
-    main = _resolve_main_window(app, cold_start=cold_start)
+    app, cold_start = _connect_or_start(
+        Application,
+        startup_timeout_s=startup_timeout_s,
+        skip_ready_check=open_with_alt_keys,
+    )
+    main = _resolve_main_window(
+        app, cold_start=cold_start, skip_ready_check=open_with_alt_keys
+    )
 
     from automation.worldship_ribbon_click import (
         _fast_ribbon_clicks_enabled,
