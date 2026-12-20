@@ -589,8 +589,9 @@ def _session_ready_for_workflow(page: Page) -> bool:
     if not _looks_authenticated_sps(page) or _is_login_page_visible(page):
         return False
     try:
-        page.goto(TRANSACTIONS_LIST_URL, wait_until="domcontentloaded", timeout=120_000)
-        page.wait_for_timeout(600)
+        url = (page.url or "").lower()
+        if "/fulfillment/transactions" not in url:
+            page.goto(TRANSACTIONS_LIST_URL, wait_until="domcontentloaded", timeout=120_000)
         wait_for_transactions_page_ready(page, timeout_ms=30_000)
         return True
     except Exception:
@@ -630,17 +631,30 @@ def ensure_sps_session(
 ) -> None:
     """Confirm SPS is signed in; refresh storage_path via .env login and/or manual sign-in."""
     start_url, _, _, _timeout_ms = _load_sps_login_settings()
-    for probe_url in (DASHBOARD_URL, TRANSACTIONS_LIST_URL, start_url):
-        try:
-            page.goto(probe_url, wait_until="domcontentloaded", timeout=120_000)
-            page.wait_for_timeout(700)
-        except Exception as exc:
-            if _is_target_closed_error(exc) or not _page_is_open(page):
-                break
-            continue
-        if _session_ready_for_workflow(page):
-            _save_sps_session_if_ready(page, context, storage_path, label="SPS session OK; refreshed storage")
-            return
+    try:
+        page.goto(TRANSACTIONS_LIST_URL, wait_until="domcontentloaded", timeout=120_000)
+    except Exception as exc:
+        if _is_target_closed_error(exc) or not _page_is_open(page):
+            raise
+    if _session_ready_for_workflow(page):
+        _save_sps_session_if_ready(page, context, storage_path, label="SPS session OK; refreshed storage")
+        return
+    login_showing = False
+    try:
+        login_showing = _is_login_page_visible(page) or _looks_logged_out(page.url)
+    except Exception:
+        login_showing = False
+    if not login_showing:
+        for probe_url in (DASHBOARD_URL, start_url):
+            try:
+                page.goto(probe_url, wait_until="domcontentloaded", timeout=120_000)
+            except Exception as exc:
+                if _is_target_closed_error(exc) or not _page_is_open(page):
+                    break
+                continue
+            if _session_ready_for_workflow(page):
+                _save_sps_session_if_ready(page, context, storage_path, label="SPS session OK; refreshed storage")
+                return
 
     _raise_if_sps_window_closed(page)
     print("SPS session is not valid for transactions — clearing stale cookies and re-authenticating.")
@@ -684,7 +698,10 @@ def _perform_sps_login(page: Page, username: str, password: str, timeout_ms: int
                 try:
                     next_btn.click(timeout=4_000)
                 except Exception:
-                    next_btn.click(timeout=4_000, force=True)
+                    try:
+                        next_btn.click(timeout=4_000, force=True)
+                    except Exception:
+                        user.press("Enter", timeout=2_000)
             else:
                 user.press("Enter", timeout=2_000)
 
@@ -699,7 +716,10 @@ def _perform_sps_login(page: Page, username: str, password: str, timeout_ms: int
                 try:
                     submit_btn.click(timeout=4_000)
                 except Exception:
-                    submit_btn.click(timeout=4_000, force=True)
+                    try:
+                        submit_btn.click(timeout=4_000, force=True)
+                    except Exception:
+                        pwd.press("Enter", timeout=2_000)
             else:
                 pwd.press("Enter", timeout=2_000)
 
@@ -714,12 +734,19 @@ def _perform_sps_login(page: Page, username: str, password: str, timeout_ms: int
             last_error = exc
             print(f"SPS login attempt {attempt} failed: {exc}")
 
-        # Recover for next try: many IdP pages need a clean reload.
+        # Retry on the same login form when it is still open. Reload only if the form is gone.
         if attempt < 3:
             _raise_if_sps_window_closed(page)
+            form_still_up = False
+            try:
+                form_still_up = _is_login_page_visible(page)
+            except Exception:
+                form_still_up = False
+            if form_still_up:
+                print("SPS login form is still open; retrying on this page.")
+                continue
             try:
                 page.goto("https://commerce.spscommerce.com", wait_until="domcontentloaded", timeout=60_000)
-                page.wait_for_timeout(500)
             except Exception as exc:
                 if _is_target_closed_error(exc) or not _page_is_open(page):
                     raise RuntimeError(_SPS_WINDOW_CLOSED_MSG) from exc

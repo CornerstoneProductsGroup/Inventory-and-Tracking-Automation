@@ -34,6 +34,9 @@ DEFAULT_SPS_DOTENV = Path(
 )
 TRANSACTIONS_LIST_URL = "https://commerce.spscommerce.com/fulfillment/transactions/list/"
 _SPS_MODULE_DIR = Path(__file__).resolve().parent
+_SPS_STORAGE_STATE = (
+    _SPS_MODULE_DIR.parent / "Inventory Submissions" / "sps_playwright_storage.json"
+)
 
 # Username fields on SPS / embedded IdP (check main page + iframes).
 _USERNAME_FIELD_SELECTORS: tuple[str, ...] = (
@@ -537,7 +540,10 @@ async def _wait_sps_post_nav_settle(page: Page, *, max_ms: int = 12_000) -> None
             u = ""
         if "commerce.spscommerce.com" in u and await _is_login_page_visible(page):
             return
-        await asyncio.sleep(0.25)
+        _ctx, user_loc = await _find_username_locator(page, timeout_ms=200)
+        if user_loc is not None:
+            return
+        await asyncio.sleep(0.2)
 
 
 async def _looks_authenticated_sps(page: Page) -> bool:
@@ -626,6 +632,11 @@ async def _click_first_visible(
                 if await loc.count() == 0:
                     continue
                 target = loc.first
+                try:
+                    if not await target.is_visible():
+                        continue
+                except Exception:
+                    continue
                 await target.wait_for(state="visible", timeout=timeout_ms)
                 try:
                     await target.scroll_into_view_if_needed()
@@ -724,40 +735,49 @@ async def _sps_disable_pointer_blocking_backdrops(page: Page, log=None) -> None:
         )
 
 
+_SPS_VEIL_VISIBLE_JS = """() => {
+  const sels = [
+    "[class*='sps-loading']",
+    "[class*='sps-Spinner']",
+    "[class*='spinner'][class*='visible' i]",
+    "[class*='loading-overlay' i]",
+    "[class*='LoadingOverlay' i]",
+    "[class*='progress'][class*='indeterminate' i]",
+    "[class*='MuiBackdrop']",
+    "[class*='backdrop'][class*='open' i]",
+    "[class*='loading-veil' i]",
+    "[class*='LoadingVeil' i]",
+  ];
+  for (const sel of sels) {
+    for (const el of document.querySelectorAll(sel)) {
+      const s = window.getComputedStyle(el);
+      if (s.display === "none" || s.visibility === "hidden" || Number(s.opacity) === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      return true;
+    }
+  }
+  return false;
+}"""
+
+
+async def _sps_loading_veil_visible(page: Page) -> bool:
+    for fr in page.frames:
+        try:
+            if await fr.evaluate(_SPS_VEIL_VISIBLE_JS):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 async def _sps_wait_loading_veils_gone(page: Page, *, timeout_ms: int = 10_000) -> None:
-    """Wait out tinted loading layers / spinners that sit above the form (best-effort, all frames)."""
+    """Wait out visible loading layers. Return as soon as none are showing."""
     deadline = time.monotonic() + timeout_ms / 1000.0
-    selectors = (
-        "[class*='sps-loading']",
-        "[class*='sps-Spinner']",
-        "[class*='spinner'][class*='visible' i]",
-        "[class*='loading-overlay' i]",
-        "[class*='LoadingOverlay' i]",
-        "[class*='progress'][class*='indeterminate' i]",
-        "[class*='MuiBackdrop']",
-        "[class*='backdrop'][class*='open' i]",
-        "[class*='loading-veil' i]",
-        "[class*='LoadingVeil' i]",
-    )
     while time.monotonic() < deadline:
-        visible_any = False
-        for fr in page.frames:
-            for sel in selectors:
-                loc = fr.locator(sel).first
-                try:
-                    if await loc.count() == 0:
-                        continue
-                    if await loc.is_visible():
-                        visible_any = True
-                        try:
-                            await loc.wait_for(state="hidden", timeout=2_500)
-                        except Exception:
-                            pass
-                except Exception:
-                    continue
-        if not visible_any:
+        if not await _sps_loading_veil_visible(page):
             return
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.15)
 
 
 async def _sps_bulk_download_followup_ui_open(page: Page) -> bool:
@@ -1299,7 +1319,10 @@ async def _perform_sps_login(
                 try:
                     await next_btn.click(timeout=5_000)
                 except Exception:
-                    await next_btn.click(timeout=5_000, force=True)
+                    try:
+                        await next_btn.click(timeout=5_000, force=True)
+                    except Exception:
+                        await user_loc.press("Enter", timeout=3_000)
             else:
                 await user_loc.press("Enter", timeout=3_000)
 
@@ -1315,7 +1338,10 @@ async def _perform_sps_login(
                 try:
                     await submit_btn.click(timeout=5_000)
                 except Exception:
-                    await submit_btn.click(timeout=5_000, force=True)
+                    try:
+                        await submit_btn.click(timeout=5_000, force=True)
+                    except Exception:
+                        await pwd_loc.press("Enter", timeout=3_000)
             else:
                 await pwd_loc.press("Enter", timeout=3_000)
 
@@ -1333,14 +1359,25 @@ async def _perform_sps_login(
                 log(f"SPS: attempt {attempt} error: {exc!r}")
 
         if attempt < 3:
+            form_still_up = False
+            try:
+                form_still_up = await _is_login_page_visible(page)
+                if not form_still_up:
+                    _ctx, user_loc = await _find_username_locator(page, timeout_ms=800)
+                    form_still_up = user_loc is not None
+            except Exception:
+                form_still_up = False
+            if form_still_up:
+                if log:
+                    log("SPS: login form is still open; retrying on this page.")
+                continue
             try:
                 await page.goto(
                     "https://commerce.spscommerce.com",
                     wait_until="domcontentloaded",
                     timeout=60_000,
                 )
-                await page.wait_for_timeout(600)
-                await _wait_sps_post_nav_settle(page, max_ms=12_000)
+                await _wait_sps_post_nav_settle(page, max_ms=4_000)
             except Exception:
                 pass
 
@@ -1369,42 +1406,59 @@ async def login_sps_and_open_transactions(
             f"SPS: opening {start_url} (username {'set' if username else 'EMPTY'}, "
             f"password {'set' if password else 'EMPTY'})."
         )
-    try:
-        await page.goto(start_url, wait_until="load", timeout=min(nav_timeout_ms, 180_000))
-    except PlaywrightTimeout:
-        await page.goto(start_url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
-
-    await _wait_sps_post_nav_settle(page, max_ms=12_000)
-
     ready_timeout = max(45_000, nav_timeout_ms // 2)
     session_confirmed = False
 
-    if log:
-        log("SPS: checking for an existing session (transactions / Apps / Fulfillment launcher)…")
-
-    if await _sps_session_active(page):
+    if _SPS_STORAGE_STATE.is_file():
         if log:
-            log("SPS: signed-in session detected; opening transactions list…")
+            log("SPS: saved session found; opening transactions list…")
         try:
             await _goto_transactions_list_direct(
                 page,
-                ready_timeout=ready_timeout,
+                ready_timeout=min(ready_timeout, 20_000),
                 nav_timeout_ms=nav_timeout_ms,
                 log=log,
             )
             session_confirmed = True
-        except RuntimeError as exc:
-            low = str(exc).lower()
-            if "not logged in" in low or "session expired" in low:
-                if log:
-                    log(
-                        "SPS: session was not actually usable (sign-in likely pending); "
-                        "continuing with username/password…"
-                    )
-            else:
-                raise
+        except Exception as exc:
+            if log:
+                log(f"SPS: saved session was not usable ({exc}); signing in…")
+
+    if not session_confirmed:
+        try:
+            await page.goto(start_url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+        except PlaywrightTimeout:
+            await page.goto(start_url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+
+        await _wait_sps_post_nav_settle(page, max_ms=4_000)
+
+        if log:
+            log("SPS: checking for an existing session (transactions / Apps / Fulfillment launcher)…")
+
+        if await _sps_session_active(page):
+            if log:
+                log("SPS: signed-in session detected; opening transactions list…")
+            try:
+                await _goto_transactions_list_direct(
+                    page,
+                    ready_timeout=ready_timeout,
+                    nav_timeout_ms=nav_timeout_ms,
+                    log=log,
+                )
+                session_confirmed = True
+            except RuntimeError as exc:
+                low = str(exc).lower()
+                if "not logged in" in low or "session expired" in low:
+                    if log:
+                        log(
+                            "SPS: session was not actually usable (sign-in likely pending); "
+                            "continuing with username/password…"
+                        )
+                else:
+                    raise
 
     if session_confirmed:
+        await _save_sps_storage_state(page, log)
         return
 
     if not username or not password:
@@ -1413,12 +1467,6 @@ async def login_sps_and_open_transactions(
         )
     if log:
         log("SPS: signing in…")
-    try:
-        await page.goto(start_url, wait_until="load", timeout=min(nav_timeout_ms, 180_000))
-    except PlaywrightTimeout:
-        await page.goto(start_url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
-
-    await _wait_sps_post_nav_settle(page, max_ms=12_000)
 
     ok, login_detail = await _perform_sps_login(
         page, username, password, settings_timeout, log=log
@@ -1447,6 +1495,19 @@ async def login_sps_and_open_transactions(
         nav_timeout_ms=nav_timeout_ms,
         log=log,
     )
+    await _save_sps_storage_state(page, log)
+
+
+async def _save_sps_storage_state(page: Page, log=None) -> None:
+    """Keep the invoice login so the next SPS run can skip the password screens."""
+    try:
+        _SPS_STORAGE_STATE.parent.mkdir(parents=True, exist_ok=True)
+        await page.context.storage_state(path=str(_SPS_STORAGE_STATE))
+        if log:
+            log("SPS: saved session for the next run.")
+    except Exception as exc:
+        if log:
+            log(f"SPS: could not save session ({exc}).")
 
 
 async def open_advanced_search_panel(

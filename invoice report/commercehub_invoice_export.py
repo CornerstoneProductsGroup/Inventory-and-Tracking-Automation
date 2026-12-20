@@ -50,6 +50,22 @@ from sps_commerce_flow import (
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _ENV_FILE = _SCRIPT_DIR / ".env"
 _INVENTORY_ENV = _SCRIPT_DIR.parent / "Inventory Submissions" / ".env"
+_SPS_STORAGE_STATE = _SCRIPT_DIR.parent / "Inventory Submissions" / "sps_playwright_storage.json"
+
+
+async def _new_sps_context(browser):
+    """Open SPS with the saved inventory/tracking session when that file is present."""
+    if _SPS_STORAGE_STATE.is_file():
+        try:
+            context = await browser.new_context(
+                accept_downloads=True,
+                storage_state=str(_SPS_STORAGE_STATE),
+            )
+            _log("SPS: loaded saved session.")
+            return context
+        except Exception as exc:
+            _log(f"SPS: saved session could not be loaded ({exc}); signing in fresh.")
+    return await browser.new_context(accept_downloads=True)
 
 
 def load_project_dotenv() -> None:
@@ -1124,7 +1140,7 @@ async def _run_tractor_standalone_browser(
             headless=headless,
             args=sps_chromium_launch_args(),
         )
-        context = await browser.new_context(accept_downloads=True)
+        context = await _new_sps_context(browser)
         try:
             return await _run_sps_tractor_phase(
                 context,
@@ -1153,7 +1169,7 @@ async def _run_grainger_standalone_browser(
             headless=headless,
             args=sps_chromium_launch_args(),
         )
-        context = await browser.new_context(accept_downloads=True)
+        context = await _new_sps_context(browser)
         try:
             load_project_dotenv()
             load_sps_env_from_inventory_project(override=False)
