@@ -14,6 +14,7 @@ Secrets: copy .env.example to .env (see python-dotenv).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 import re
 import sys
@@ -278,12 +279,30 @@ LOWE_SAVED_SEARCH_URL_DEFAULT = (
 _LOG_PATH = Path(__file__).resolve().parent / "commercehub_run.log"
 
 
+_INVOICE_LANE: contextvars.ContextVar[str] = contextvars.ContextVar("invoice_lane", default="")
+
+
 def _log(msg: str) -> None:
-    line = f"{datetime.now(timezone.utc).isoformat()} {msg}\n"
+    lane = _INVOICE_LANE.get()
+    shown = f"[{lane}] {msg}" if lane else msg
+    line = f"{datetime.now(timezone.utc).isoformat()} {shown}\n"
     _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _LOG_PATH.open("a", encoding="utf-8") as f:
         f.write(line)
-    print(msg, flush=True)
+    print(shown, flush=True)
+
+
+async def _with_invoice_lane(lane: str, coro):
+    """Run one invoice browser and tag every log line with that lane."""
+    token = _INVOICE_LANE.set(lane)
+    try:
+        _log(f"Starting {lane}.")
+        return await coro
+    except Exception as exc:
+        _log(f"ERROR: {lane} failed: {exc}")
+        raise
+    finally:
+        _INVOICE_LANE.reset(token)
 
 
 def _record_invoice_skip(step: str, reason: str) -> None:
@@ -1276,17 +1295,23 @@ async def run_export(
             "SPS Commerce / Tractor Supply then Grainger (second browser)."
         )
         ch_result, tractor_result = await asyncio.gather(
-            _run_commercehub_invoice_browser(
-                run_depot=True,
-                run_lowes=True,
-                download_dir=download_dir,
-                headless=headless,
-                report_day=day,
+            _with_invoice_lane(
+                "CommerceHub",
+                _run_commercehub_invoice_browser(
+                    run_depot=True,
+                    run_lowes=True,
+                    download_dir=download_dir,
+                    headless=headless,
+                    report_day=day,
+                ),
             ),
-            _run_tractor_standalone_browser(
-                download_dir=download_dir,
-                headless=headless,
-                report_day=day,
+            _with_invoice_lane(
+                "SPS",
+                _run_tractor_standalone_browser(
+                    download_dir=download_dir,
+                    headless=headless,
+                    report_day=day,
+                ),
             ),
             return_exceptions=True,
         )
@@ -1376,6 +1401,7 @@ def main(argv: list[str] | None = None) -> None:
             _log("Grainger (SPS): finished — no invoices for the report day (0 results).")
     except Exception as e:  # noqa: BLE001 — surface any failure to scheduler logs
         _log(f"ERROR: {e}")
+        _log("The invoice report stopped. The line above is the step that failed.")
         traceback.print_exc(file=sys.stderr)
         sys.exit(1)
 

@@ -50,8 +50,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from datetime import date
 from pathlib import Path
+
+_LANE = threading.local()
+_PRINT_LOCK = threading.Lock()
 
 ROOT = Path(__file__).resolve().parent
 INVENTORY_DIR = ROOT / "Inventory Submissions"
@@ -264,6 +268,13 @@ def _finish_and_return(
 ) -> int:
     errs = errors or []
     _workflow_report_finish(errs, success=(code == 0 and not errs))
+    _ensure_inventory_path()
+    try:
+        from automation.workflow_status_board import close_board
+
+        close_board()
+    except Exception:
+        pass
     if show_fedex_pickup:
         _print_fedex_pickup_closing()
     return code
@@ -357,16 +368,127 @@ def _fedex_pickup_error_detail(fallback: str) -> str:
     return fallback
 
 
+def _current_lane() -> str:
+    return str(getattr(_LANE, "name", "") or "")
+
+
+def _set_lane(name: str) -> None:
+    _LANE.name = name
+
+
+def _lane_from_line(line: str, fallback: str) -> str:
+    text = line.strip()
+    if text.startswith("[CommerceHub]") or text.startswith("[CH]"):
+        return "CommerceHub"
+    if text.startswith("[SPS]"):
+        return "SPS Commerce"
+    return fallback
+
+
+def _header_step(line: str) -> str:
+    text = line.strip().strip("=").strip("-").strip()
+    if not text:
+        return ""
+    raw = line.strip()
+    if raw.startswith("===") or raw.startswith("---") or raw.startswith("=="):
+        return text[:120]
+    return ""
+
+
+def _ensure_inventory_path() -> None:
+    if str(INVENTORY_DIR) not in sys.path:
+        sys.path.insert(0, str(INVENTORY_DIR))
+
+
+def _start_status_board() -> None:
+    _ensure_inventory_path()
+    try:
+        from automation.workflow_status_board import start_board
+
+        start_board()
+    except Exception:
+        pass
+
+
+def _note_status(lane: str, line: str, *, step: str = "") -> None:
+    if not lane:
+        return
+    _ensure_inventory_path()
+    try:
+        from automation.workflow_status_board import note_board
+
+        note_board(lane, line, step=step)
+    except Exception:
+        pass
+
+
+def _fail_status(lane: str, step: str, detail: str) -> None:
+    _ensure_inventory_path()
+    try:
+        from automation.workflow_status_board import fail_board
+
+        fail_board(lane or "The run", step, detail)
+    except Exception:
+        pass
+
+
 def run_step(title: str, cmd: list[str], cwd: Path) -> tuple[bool, str]:
-    print(f"\n{'=' * 60}\n{title}\n{'=' * 60}")
+    lane = _current_lane()
+    banner = f"\n{'=' * 60}\n{title}\n{'=' * 60}"
+    with _PRINT_LOCK:
+        if lane:
+            print(f"\n[{lane}] {title}", flush=True)
+        else:
+            print(banner, flush=True)
+    if lane:
+        _note_status(lane, title, step=title)
     if not cwd.is_dir():
         return False, f"Working directory does not exist: {cwd}"
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    captured: list[str] = []
     try:
-        result = subprocess.run(cmd, cwd=str(cwd), check=False, env=os.environ.copy())
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
     except OSError as exc:
         return False, str(exc)
-    if result.returncode != 0:
-        return False, f"exit code {result.returncode}"
+    assert proc.stdout is not None
+    current_step = title
+    for raw in proc.stdout:
+        line = raw.rstrip("\r\n")
+        captured.append(line)
+        line_lane = _lane_from_line(line, lane)
+        header = _header_step(line)
+        if header:
+            current_step = header
+        shown = line
+        if lane and not line.startswith(f"[{lane}]") and not line.startswith("[CommerceHub]") and not line.startswith("[SPS]"):
+            shown = f"[{lane}] {line}"
+        with _PRINT_LOCK:
+            print(shown, flush=True)
+        _note_status(line_lane or lane, line, step=current_step)
+    code = proc.wait()
+    if code != 0:
+        _ensure_inventory_path()
+        try:
+            from automation.workflow_status_board import last_failure_line
+
+            detail = last_failure_line(captured) or f"exit code {code}"
+        except Exception:
+            detail = f"exit code {code}"
+        if detail == f"exit code {code}" or not detail:
+            detail = f"exit code {code}"
+        return False, detail
     return True, ""
 
 
@@ -480,9 +602,19 @@ def _run_parallel_lane_sequences(
                 + "  Lane B: SPS Commerce — invoice + inventory + tracking in one session\n"
                 + "\nEach lane runs start-to-finish without waiting on the other.\n"
             )
+            _start_status_board()
+
+            def _left() -> list[str]:
+                _set_lane("CommerceHub")
+                return _run_step_sequence(left_steps)
+
+            def _right() -> list[str]:
+                _set_lane("SPS Commerce")
+                return _run_step_sequence(right_steps)
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                fut_l = pool.submit(_run_step_sequence, left_steps)
-                fut_r = pool.submit(_run_step_sequence, right_steps)
+                fut_l = pool.submit(_left)
+                fut_r = pool.submit(_right)
                 errs.extend(fut_l.result())
                 errs.extend(fut_r.result())
     elif left_steps:
@@ -496,10 +628,18 @@ def _run_single(title: str, cmd: list[str], cwd: Path) -> list[str]:
     ok, err_detail = run_step(title, cmd, cwd)
     if ok:
         return []
+    lane = _current_lane()
+    _ensure_inventory_path()
+    try:
+        from automation.workflow_status_board import explain_failure
+
+        plain = explain_failure(lane, title, err_detail)
+    except Exception:
+        plain = f"{lane or 'The run'} failed.\nStep: {title}\nWhat happened: {err_detail}"
     msg = f"{title}: {err_detail}"
-    print(f"[ERROR] {msg}")
-    if str(INVENTORY_DIR) not in sys.path:
-        sys.path.insert(0, str(INVENTORY_DIR))
+    with _PRINT_LOCK:
+        print("\n" + plain, flush=True)
+    _fail_status(lane, title, err_detail)
     try:
         from automation.workflow_run_report import record_error
 
@@ -598,6 +738,8 @@ def _run_invoice_report_phase(
         print(f"\n{msg}")
         return [msg]
 
+    if "all" in invoice_modes:
+        _start_status_board()
     for mode in invoice_modes:
         label = _INVOICE_MODE_LABELS.get(mode, mode)
         cmd = inv_py_parts + [str(export_script), mode]
@@ -632,9 +774,19 @@ def _run_parallel_pair(
                 + f"  Lane B: {len(right_steps)} SPS step(s)\n"
                 + "\nComplete any logins or prompts in either window as they appear.\n"
             )
+            _start_status_board()
+
+            def _left_one() -> list[str]:
+                _set_lane("CommerceHub")
+                return _run_single(*left)
+
+            def _right_seq() -> list[str]:
+                _set_lane("SPS Commerce")
+                return _run_step_sequence(right_steps)
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                fut_l = pool.submit(_run_single, *left)
-                fut_r = pool.submit(_run_step_sequence, right_steps)
+                fut_l = pool.submit(_left_one)
+                fut_r = pool.submit(_right_seq)
                 errs.extend(fut_l.result())
                 errs.extend(fut_r.result())
     elif left:
