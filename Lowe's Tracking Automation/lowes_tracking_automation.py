@@ -89,6 +89,23 @@ def _record_lowes_skip(workflow_name: str, reason: str) -> None:
         print(f"{step}: Skipped — {reason}", flush=True)
 
 
+def _record_lowes_po_submitted(workflow_name: str, po_number: str, tracking: str) -> None:
+    """Run history: this PO's tracking was submitted to Rithum (used by Reconciliation)."""
+    _ensure_inventory_submissions_on_path()
+    try:
+        from automation.run_history import record_po_event  # type: ignore
+
+        record_po_event(
+            "tracking_submitted",
+            po_number,
+            retailer="lowes",
+            tracking=tracking or "",
+            source=_lowes_step_label(workflow_name),
+        )
+    except Exception:
+        pass
+
+
 def _is_navigation_abort_error(exc: BaseException) -> bool:
     text = str(exc).lower()
     return "err_aborted" in text or "navigation failed" in text
@@ -947,6 +964,7 @@ class LowesTrackingAutomation:
             po_links = page.locator(po_links_selector)
             total = min(po_links.count(), max_orders)
             processed_for_submit = 0
+            filled_on_page: List[Tuple[str, str]] = []
 
             for i in range(total):
                 po_link = po_links.nth(i)
@@ -1015,6 +1033,7 @@ class LowesTrackingAutomation:
 
                 self.stats["orders_matched"] += 1
                 processed_for_submit += 1
+                filled_on_page.append((po_number, record.tracking_number))
                 print(
                     f"[{workflow_name}] Filled PO {po_number} "
                     f"(tracking={record.tracking_number}, ship_method={shipment_value})."
@@ -1033,6 +1052,8 @@ class LowesTrackingAutomation:
                     page.wait_for_load_state("domcontentloaded")
                 self.stats["orders_submitted"] += processed_for_submit
                 print(f"[{workflow_name}] Submitted page with {processed_for_submit} order(s).")
+                for _po, _trk in filled_on_page:
+                    _record_lowes_po_submitted(workflow_name, _po, _trk)
                 _settle_rithum_page(page, extra_ms=400 if _fast else 1200)
                 if run_until_stopped or run_until_queue_empty:
                     self._safe_goto(page, orders_url, label=f"{workflow_name} quickship list")
@@ -1203,6 +1224,7 @@ class LowesTrackingAutomation:
                     page.wait_for_load_state("domcontentloaded")
             self.stats["orders_submitted"] += 1
             print(f"[{workflow_name}] Submitted successfully.")
+            _record_lowes_po_submitted(workflow_name, po_number, record.tracking_number)
             _settle_rithum_page(page, extra_ms=300 if _chain_fast() else 1000)
         else:
             print(f"[{workflow_name}] Dry run mode: values filled, submit skipped.")

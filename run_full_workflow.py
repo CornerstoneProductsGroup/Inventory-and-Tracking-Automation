@@ -50,6 +50,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -243,6 +244,9 @@ def _workflow_report_init() -> None:
 def _workflow_report_finish(errors: list[str], *, success: bool) -> None:
     if str(INVENTORY_DIR) not in sys.path:
         sys.path.insert(0, str(INVENTORY_DIR))
+    hist = _history()
+    if hist:
+        hist.finish_run(success=success, extra_errors=errors)
     try:
         from automation.workflow_run_report import print_final_summary
 
@@ -357,7 +361,29 @@ def _fedex_pickup_error_detail(fallback: str) -> str:
     return fallback
 
 
+def _history():
+    """automation.run_history, or None if it cannot be imported (never breaks a run)."""
+    if str(INVENTORY_DIR) not in sys.path:
+        sys.path.insert(0, str(INVENTORY_DIR))
+    try:
+        from automation import run_history
+
+        return run_history
+    except Exception:
+        return None
+
+
 def run_step(title: str, cmd: list[str], cwd: Path) -> tuple[bool, str]:
+    hist = _history()
+    step_id = hist.step_started(title) if hist else None
+    started = time.monotonic()
+    ok, detail = _run_step_inner(title, cmd, cwd)
+    if hist:
+        hist.step_finished(step_id, ok=ok, detail=detail, duration_s=time.monotonic() - started)
+    return ok, detail
+
+
+def _run_step_inner(title: str, cmd: list[str], cwd: Path) -> tuple[bool, str]:
     print(f"\n{'=' * 60}\n{title}\n{'=' * 60}")
     if not cwd.is_dir():
         return False, f"Working directory does not exist: {cwd}"

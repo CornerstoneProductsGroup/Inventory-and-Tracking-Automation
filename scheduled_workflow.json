@@ -44,6 +44,16 @@
         "--skip-depot",
         "--skip-lowes"
       ]
+    },
+    {
+      "id": "reconciliation",
+      "label": "Order Reconciliation — orders vs tracking vs invoices (read-only report)",
+      "enabled": true,
+      "continue_on_error": true,
+      "type": "script",
+      "script": "Reconciliation/reconcile.py",
+      "cwd": "Reconciliation",
+      "args": []
     }
   ],
   "_on_hold_steps": [

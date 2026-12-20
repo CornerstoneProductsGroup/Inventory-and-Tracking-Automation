@@ -34,17 +34,36 @@ def init_run_report(path: Path | str | None = None) -> Path | None:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("", encoding="utf-8")
     os.environ["WORKFLOW_RUN_REPORT_FILE"] = str(p)
+    try:  # permanent history; reuses the run when started by run_scheduled_workflow.py
+        import sys as _sys
+
+        from automation.run_history import start_run
+
+        start_run("run_full_workflow", list(_sys.argv[1:]))
+    except Exception:
+        pass
     return p
+
+
+def _history_event(kind: str, step: str, detail: str) -> None:
+    """Mirror every skip/error/warn into the permanent run history (never raises)."""
+    try:
+        from automation.run_history import record_event
+
+        record_event(kind, step, detail)
+    except Exception:
+        pass
 
 
 def _append(kind: str, step: str, detail: str) -> None:
     if kind not in _KINDS:
         raise ValueError(f"invalid report kind: {kind!r}")
+    step = (step or "").strip() or "Unknown step"
+    detail = (detail or "").strip() or "(no detail)"
+    _history_event(kind, step, detail)
     path = report_file_path()
     if path is None:
         return
-    step = (step or "").strip() or "Unknown step"
-    detail = (detail or "").strip() or "(no detail)"
     row = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,

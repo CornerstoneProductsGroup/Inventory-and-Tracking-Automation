@@ -33,3 +33,10 @@ invoice report/amazon_watcher.log
 
 # Scheduled workflow run logs
 logs/
+
+# Reconciliation report fallback folder (used only when the share is unreachable)
+Reconciliation/output/
+# Run history database lives outside the repo (%LOCALAPPDATA%\Cornerstone Automation\history.db)
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,71 @@
+{
+  "_comment": "Paths, columns and grace periods for reconcile.py. Edit on the dev PC, Push-All, then Pull-All on the run PC.",
+
+  "lookback_days": 21,
+  "label_grace_business_days": 1,
+  "invoice_grace_business_days": 3,
+
+  "output_dir": "\\\\rygarcorp.com\\shares\\Cornerstone\\Automation",
+  "output_dir_fallback": "output",
+
+  "roots": {
+    "csv_orders": "\\\\rygarcorp.com\\shares\\Cornerstone\\Dot Com Packing Slips\\1-Orders Before Extraction\\6-CSV Order Files",
+    "splitter_csv": "\\\\rygarcorp.com\\shares\\Cornerstone\\Dot Com Packing Slips\\1-Orders Before Extraction\\Order Splitter Output\\CSV File Output",
+    "invoices": "\\\\rygarcorp.com\\shares\\Cornerstone\\Invoice Reports"
+  },
+
+  "po_header_hints": [
+    "PO Number", "PO #", "PO#", "PO No", "Purchase Order", "Purchase Order Number",
+    "PONumber", "po_number", "Customer PO", "PO", "Reference", "ReferenceNumber1"
+  ],
+
+  "retailers": {
+    "depot": {
+      "label": "Home Depot",
+      "order_globs": ["{csv_orders}\\Depot\\Depot *.csv", "{splitter_csv}\\Depot\\Depot * Output.csv"],
+      "invoice_globs": ["{invoices}\\Depot\\Depot Invoice Report *.xlsx"]
+    },
+    "thdso": {
+      "label": "Depot Special Order",
+      "order_globs": ["{csv_orders}\\Depot Special Order\\Depot Special Order *.csv", "{splitter_csv}\\Depot Special Order\\Depot Special Order * Output.csv"],
+      "invoice_globs": []
+    },
+    "lowes": {
+      "label": "Lowe's",
+      "order_globs": ["{csv_orders}\\Lowe's\\Lowe's *.csv", "{splitter_csv}\\Lowe's\\Lowe's * Output.csv"],
+      "invoice_globs": ["{invoices}\\Lowe's\\Lowe's Invoice Report *.xlsx"]
+    },
+    "tractor": {
+      "label": "Tractor Supply",
+      "order_globs": ["{csv_orders}\\Tractor Supply\\Tractor Supply *.csv", "{splitter_csv}\\Tractor Supply\\Tractor Supply * Output.csv"],
+      "invoice_globs": ["{invoices}\\Tractor Supply\\Tractor Supply Invoice Report *.xlsx"],
+      "invoice_po_column": ""
+    },
+    "grainger": {
+      "label": "Grainger",
+      "order_globs": ["{csv_orders}\\Grainger\\Grainger *.csv"],
+      "invoice_globs": ["{invoices}\\Grainger\\Grainger Invoice Report *.xlsx"]
+    }
+  },
+
+  "_retailer_overrides_help": "Add \"order_po_column\" or \"invoice_po_column\" to a retailer to force a column: a header name (\"PO Number\") or a letter (\"C\"). Leave blank to auto-detect. Run with --inspect to see what was detected.",
+
+  "carrier_files": [
+    {
+      "name": "Lowe's FedEx Master",
+      "path": "\\\\rygarcorp.com\\shares\\Cornerstone\\Dot Com Packing Slips\\1-Orders Before Extraction\\Order Splitter Output\\z - Lowe's Tracking\\Lowe's Fedex Master.xlsx",
+      "retailer": "lowes",
+      "po_column": "C",
+      "tracking_column": "E",
+      "first_data_row": 2
+    },
+    {
+      "name": "WorldShip UPS export",
+      "path": "\\\\rygarcorp.com\\shares\\Cornerstone\\Dot Com Packing Slips\\1-Orders Before Extraction\\Order Splitter Output\\z - UPS Tracking\\UPS_CSV_EXPORT.csv",
+      "retailer": "",
+      "po_column": "A",
+      "tracking_column": "B",
+      "first_data_row": 1
+    }
+  ]
+}
