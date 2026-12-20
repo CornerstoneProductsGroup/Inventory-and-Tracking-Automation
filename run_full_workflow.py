@@ -44,6 +44,7 @@ Invoice report picks the first interpreter that can import dotenv, playwright, a
 from __future__ import annotations
 
 import argparse
+import codecs
 import concurrent.futures
 import json
 import os
@@ -51,6 +52,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import date
 from pathlib import Path
 
@@ -247,6 +249,9 @@ def _workflow_report_init() -> None:
 def _workflow_report_finish(errors: list[str], *, success: bool) -> None:
     if str(INVENTORY_DIR) not in sys.path:
         sys.path.insert(0, str(INVENTORY_DIR))
+    hist = _history()
+    if hist:
+        hist.finish_run(success=success, extra_errors=errors)
     try:
         from automation.workflow_run_report import print_final_summary
 
@@ -368,6 +373,18 @@ def _fedex_pickup_error_detail(fallback: str) -> str:
     return fallback
 
 
+def _history():
+    """automation.run_history, or None if it cannot be imported (never breaks a run)."""
+    if str(INVENTORY_DIR) not in sys.path:
+        sys.path.insert(0, str(INVENTORY_DIR))
+    try:
+        from automation import run_history
+
+        return run_history
+    except Exception:
+        return None
+
+
 def _current_lane() -> str:
     return str(getattr(_LANE, "name", "") or "")
 
@@ -401,6 +418,10 @@ def _ensure_inventory_path() -> None:
 
 
 def _start_status_board() -> None:
+    # The morning schedule redirects output to a log. A status window there would
+    # pop up on the employee PC and is not needed for the run itself.
+    if not sys.stdout.isatty():
+        return
     _ensure_inventory_path()
     try:
         from automation.workflow_status_board import start_board
@@ -433,6 +454,16 @@ def _fail_status(lane: str, step: str, detail: str) -> None:
 
 
 def run_step(title: str, cmd: list[str], cwd: Path) -> tuple[bool, str]:
+    hist = _history()
+    step_id = hist.step_started(title) if hist else None
+    started = time.monotonic()
+    ok, detail = _run_step_inner(title, cmd, cwd)
+    if hist:
+        hist.step_finished(step_id, ok=ok, detail=detail, duration_s=time.monotonic() - started)
+    return ok, detail
+
+
+def _run_step_inner(title: str, cmd: list[str], cwd: Path) -> tuple[bool, str]:
     lane = _current_lane()
     banner = f"\n{'=' * 60}\n{title}\n{'=' * 60}"
     with _PRINT_LOCK:
@@ -464,19 +495,54 @@ def run_step(title: str, cmd: list[str], cwd: Path) -> tuple[bool, str]:
         return False, str(exc)
     assert proc.stdout is not None
     current_step = title
-    for raw in proc.stdout:
-        line = raw.rstrip("\r\n")
+    pending = ""
+    at_line_start = True
+
+    def _emit_complete_line(line: str) -> None:
+        nonlocal current_step
         captured.append(line)
         line_lane = _lane_from_line(line, lane)
         header = _header_step(line)
         if header:
             current_step = header
-        shown = line
-        if lane and not line.startswith(f"[{lane}]") and not line.startswith("[CommerceHub]") and not line.startswith("[SPS]"):
-            shown = f"[{lane}] {line}"
-        with _PRINT_LOCK:
-            print(shown, flush=True)
         _note_status(line_lane or lane, line, step=current_step)
+
+    # read1 returns as soon as the child prints, including a prompt with no newline.
+    # A plain read() can wait for a full buffer and hide "Press Enter...".
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    while True:
+        raw = proc.stdout.buffer.read1(512)
+        if not raw:
+            chunk = decoder.decode(b"", final=True)
+            if not chunk:
+                break
+        else:
+            chunk = decoder.decode(raw)
+        out_parts: list[str] = []
+        for ch in chunk:
+            if ch == "\r":
+                continue
+            if at_line_start and lane and ch != "\n":
+                out_parts.append(f"[{lane}] ")
+                at_line_start = False
+            elif ch != "\n":
+                at_line_start = False
+            out_parts.append(ch)
+            if ch == "\n":
+                _emit_complete_line(pending)
+                pending = ""
+                at_line_start = True
+            else:
+                pending += ch
+        if out_parts:
+            with _PRINT_LOCK:
+                sys.stdout.write("".join(out_parts))
+                sys.stdout.flush()
+    if pending:
+        _emit_complete_line(pending)
+        with _PRINT_LOCK:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
     code = proc.wait()
     if code != 0:
         _ensure_inventory_path()

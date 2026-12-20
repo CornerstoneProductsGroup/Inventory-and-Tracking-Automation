@@ -184,6 +184,19 @@ def main() -> int:
     python_exe = resolve_project_python()
     errors: list[str] = []
 
+    # Permanent run history: one run for the whole schedule; child workflow
+    # processes inherit WORKFLOW_RUN_ID and add their steps/events to it.
+    history = None
+    inv_dir = ROOT / "Inventory Submissions"
+    if str(inv_dir) not in sys.path:
+        sys.path.insert(0, str(inv_dir))
+    try:
+        from automation import run_history as history
+
+        history.start_run("scheduled", [s.get("id") or "" for s in steps])
+    except Exception:
+        history = None
+
     with log_path.open("a", encoding="utf-8") as log_fp:
         _log("=" * 60, log_fp=log_fp)
         _log(f"Scheduled workflow start — config {config_path.name}", log_fp=log_fp)
@@ -218,6 +231,9 @@ def main() -> int:
             if not continue_on_error:
                 _log("Stopping — continue_on_error is false.", log_fp=log_fp)
                 break
+
+        if history is not None:
+            history.finish_run(success=not errors, extra_errors=errors)
 
         if errors:
             _log(f"Finished with {len(errors)} error(s).", log_fp=log_fp)

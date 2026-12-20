@@ -8,6 +8,7 @@ Runs a fixed sequence of automation steps on a daily schedule (default **5:00 AM
 2. **FedEx Batch** — upload Lowe's CSV, finalize labels, save `Lowe's Fedex Master.xlsx`  
 3. **All Invoice Reports** — Depot, Lowe's, Tractor Supply (previous business day)  
 4. **All Inventories** — CommerceHub Rithum + SPS Tractor Supply (no tracking/invoicing)
+5. **Order Reconciliation** — read-only report of stuck POs (orders vs tracking vs invoices); see `Reconciliation/README.md`
 
 **On hold (not scheduled):** Amazon Seller CSV download — see `scheduled_workflow.json` → `_on_hold_steps` and `invoice report/AMAZON_SELLER_DOWNLOAD.md`.
 
@@ -29,6 +30,8 @@ If the window closes instantly, use **Install-Morning-Schedule-Task (Debug).bat*
 ```
 
 Log file: `logs\scheduled_workflow.log`
+
+Every run is also saved to the run history database (`Show Run History.bat`; details in `Reconciliation/README.md`).
 
 Silent runner for Task Scheduler: `Run-Scheduled-Workflow-Silent.bat` (legacy name with parentheses still works via stub).
 
