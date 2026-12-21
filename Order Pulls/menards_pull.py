@@ -186,12 +186,13 @@ def load_vendor_map() -> dict[str, str]:
     if override:
         candidates.append(Path(override))
     candidates.append(VENDOR_MAP_DIR / "vendor_map_menards.xlsx")
+    candidates.append(VENDOR_MAP_DIR / "vendor_map_hd-hdso-tsc.xlsx")
     candidates.append(VENDOR_MAP_DIR / "vendor_map_hd.xlsx")
     path = next((item for item in candidates if item.is_file()), None)
     if path is None:
         raise FileNotFoundError(
             "No Menards vendor map. Expected vendor_map_menards.xlsx or "
-            f"vendor_map_hd.xlsx in {VENDOR_MAP_DIR}"
+            f"vendor_map_hd-hdso-tsc.xlsx in {VENDOR_MAP_DIR}"
         )
     from openpyxl import load_workbook
 
@@ -200,11 +201,11 @@ def load_vendor_map() -> dict[str, str]:
     rows = ws.iter_rows(values_only=True)
     header = [str(cell or "").strip().lower() for cell in next(rows)]
     try:
-        sku_at = header.index("model number")
+        sku_at = next(i for i, name in enumerate(header) if name in ("model number", "sku", "model"))
         vendor_at = header.index("vendor")
-    except ValueError as exc:
+    except (ValueError, StopIteration) as exc:
         wb.close()
-        raise RuntimeError(f"Vendor map {path.name} is missing Model Number or Vendor.") from exc
+        raise RuntimeError(f"Vendor map {path.name} is missing a SKU and Vendor column.") from exc
     mapping: dict[str, str] = {}
     for row in rows:
         sku = str(row[sku_at] or "").strip().upper()

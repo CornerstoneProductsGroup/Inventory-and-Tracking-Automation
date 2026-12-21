@@ -89,20 +89,21 @@ COL_RETAILER = (os.environ.get("WORLDSHIP_COL_RETAILER") or "U").strip().upper()
 COL_LABEL_PR = (os.environ.get("WORLDSHIP_COL_LABEL_PR") or "X").strip().upper()
 DATA_START_ROW = int((os.environ.get("WORLDSHIP_DATA_START_ROW") or "2").strip() or "2")
 
-# SKU → vendor folder maps (copies of Order Splitter vendor_map_*.xlsx on the Cornerstone share).
+# SKU → vendor folder maps. Same files the Order Splitter uses on the Cornerstone share.
+# The first name is the current map; the second is the older copy if the new file is missing.
 VENDOR_MAP_DIR = _p(
     "WORLDSHIP_VENDOR_MAP_DIR",
     r"\\rygarcorp.com\shares\Cornerstone\Automation\Vendor Maps for SKUs",
 )
 
-RETAILER_VENDOR_MAP_FILES: dict[str, str] = {
-    "depot": "vendor_map_hd.xlsx",
-    "dfc": "vendor_map_hd.xlsx",
-    "thdso": "vendor_map_hd.xlsx",
-    "tractor": "vendor_map_tsc.xlsx",
-    "lowes": "vendor_map_lowes.xlsx",
-    "zoro": "vendor_map_zoro.xlsx",
-    "grainger": "vendor_map_zoro.xlsx",
+RETAILER_VENDOR_MAP_FILES: dict[str, tuple[str, ...]] = {
+    "depot": ("vendor_map_hd-hdso-tsc.xlsx", "vendor_map_hd.xlsx"),
+    "dfc": ("vendor_map_hd-hdso-tsc.xlsx", "vendor_map_hd.xlsx"),
+    "thdso": ("vendor_map_hd-hdso-tsc.xlsx", "vendor_map_hd.xlsx"),
+    "tractor": ("vendor_map_hd-hdso-tsc.xlsx", "vendor_map_tsc.xlsx"),
+    "lowes": ("vendor_map_lowes NEW.xlsx", "vendor_map_lowes.xlsx"),
+    "zoro": ("vendor_map_zoro NEW.xlsx", "vendor_map_zoro.xlsx"),
+    "grainger": ("vendor_map_zoro NEW.xlsx", "vendor_map_zoro.xlsx"),
 }
 
 _ORDER_SPLITTER_BASE = _p(

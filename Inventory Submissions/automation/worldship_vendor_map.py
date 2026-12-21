@@ -18,23 +18,28 @@ def _log(msg: str) -> None:
 
 
 def resolve_vendor_map_path_for_retailer(retailer_key: str) -> Path:
-    """Return the Order Splitter vendor map for a retailer (depot, thdso, tractor, …)."""
-    filename = RETAILER_VENDOR_MAP_FILES.get(retailer_key)
-    if not filename:
+    """Return the shared Order Splitter vendor map for a retailer."""
+    names = RETAILER_VENDOR_MAP_FILES.get(retailer_key)
+    if not names:
         raise ValueError(
             f"No vendor map configured for retailer key {retailer_key!r}. "
             f"Known keys: {', '.join(sorted(RETAILER_VENDOR_MAP_FILES))}"
         )
-    path = VENDOR_MAP_DIR / filename
-    try:
-        if path.is_file():
-            return path.resolve()
-    except OSError:
-        pass
+    if isinstance(names, str):
+        names = (names,)
+    tried: list[Path] = []
+    for filename in names:
+        path = VENDOR_MAP_DIR / filename
+        tried.append(path)
+        try:
+            if path.is_file():
+                return path.resolve()
+        except OSError:
+            continue
+    listed = "\n".join(f"  {path}" for path in tried)
     raise FileNotFoundError(
-        f"Vendor map not found: {path}\n"
-        f"  Expected {filename!r} for retailer {retailer_key!r} in:\n"
-        f"  {VENDOR_MAP_DIR}\n"
+        f"Vendor map not found for retailer {retailer_key!r}.\n"
+        f"Looked in {VENDOR_MAP_DIR}:\n{listed}\n"
         f"  Set WORLDSHIP_VENDOR_MAP_DIR if the maps folder is elsewhere."
     )
 
