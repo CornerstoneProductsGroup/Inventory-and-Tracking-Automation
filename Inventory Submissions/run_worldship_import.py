@@ -39,7 +39,7 @@ def main() -> int:
     parser.add_argument(
         "--alt-keys",
         action="store_true",
-        help="Open Batch Import with Alt, I, I, B, then continue the regular import.",
+        help="Kept for the WorldShip Test menu choice. Batch Import already uses Alt, I, I, B.",
     )
     args = parser.parse_args()
 
@@ -63,7 +63,7 @@ def main() -> int:
     try:
         result = run_worldship_batch_import_start(
             stop_before_print=args.stop_before_print,
-            open_with_alt_keys=args.alt_keys,
+            open_with_alt_keys=True,
         )
     except Exception as exc:
         print(f"[worldship] ERROR: {exc}", flush=True)

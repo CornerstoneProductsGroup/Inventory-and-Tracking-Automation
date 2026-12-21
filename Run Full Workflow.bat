@@ -70,7 +70,7 @@ echo.
 echo ============================================================
 echo   WorldShip / UPS shipping
 echo ============================================================
-echo   1  WorldShip Batch Import ^(CornerstoneMaster — default^)
+echo   1  WorldShip Batch Import ^(Alt, I, I, B — CornerstoneMaster^)
 echo   2  UPS.com Online Batch ^(Depot / Special Order / Tractor^)
 echo   3  Export Tracking ^(Batch Export — Depot Shipments CSV^)
 echo   4  WorldShip Test ^(Alt, I, I, B^)

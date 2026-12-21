@@ -2061,7 +2061,7 @@ def run_worldship_batch_import_start(
     )
 
     if open_with_alt_keys:
-        _log("WorldShip test: opening Batch Import with Alt, I, I, B.")
+        _log("Opening Batch Import with Alt, I, I, B.")
         _open_batch_import_with_alt_keys(main)
     else:
         fast_ribbon = _fast_ribbon_clicks_enabled(main)
@@ -2093,14 +2093,20 @@ def run_worldship_batch_import_start(
 
     wizard = None
     if open_with_alt_keys:
-        _log("Waiting 4s after B before Process shipments automatically…")
-        time.sleep(4)
+        _log("Waiting 3s after B before Process shipments automatically…")
+        time.sleep(3)
         if _click_process_shipments_now():
             _log("Checked Process shipments automatically.")
         else:
             _log(f"Ensuring {AUTO_PROCESS_LABEL!r} is checked…")
             wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
             _ensure_checkbox_checked(wizard, AUTO_PROCESS_LABEL, timeout_s=5)
+        _log("Waiting 1s before Next…")
+        time.sleep(1)
+        if wizard is None:
+            wizard = main
+        _log("Clicking Next (wizard step 1)…")
+        _click_dialog_button(wizard, "Next", title_hint="Batch Import", timeout_s=4)
     else:
         after_batch_open_s = _import_pacing_s("WORLDSHIP_AFTER_BATCH_IMPORT_OPEN_S", 2.5, 0.0, main)
         if after_batch_open_s > 0:
@@ -2112,16 +2118,17 @@ def run_worldship_batch_import_start(
         _log(f"Ensuring {AUTO_PROCESS_LABEL!r} is checked…")
         _ensure_checkbox_checked(wizard, AUTO_PROCESS_LABEL, timeout_s=5)
 
-    if wizard is None:
-        wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
+    if not open_with_alt_keys:
+        if wizard is None:
+            wizard = _wait_for_batch_import_wizard(app, main, timeout_s=8.0)
 
-    before_next_s = _import_pacing_s("WORLDSHIP_BEFORE_NEXT_WAIT_S", 0.75, 0.35, main)
-    if before_next_s > 0:
-        _log(f"Waiting {before_next_s:.1f}s before Next…")
-        time.sleep(before_next_s)
+        before_next_s = _import_pacing_s("WORLDSHIP_BEFORE_NEXT_WAIT_S", 0.75, 0.35, main)
+        if before_next_s > 0:
+            _log(f"Waiting {before_next_s:.1f}s before Next…")
+            time.sleep(before_next_s)
 
-    _log("Clicking Next (wizard step 1)…")
-    _click_dialog_button(wizard, "Next", title_hint="Batch Import", timeout_s=4)
+        _log("Clicking Next (wizard step 1)…")
+        _click_dialog_button(wizard, "Next", title_hint="Batch Import", timeout_s=4)
 
     _log(f"Waiting for {PREVIEW_DIALOG_TITLE!r}…")
     preview = _find_modal_dialog(PREVIEW_DIALOG_TITLE, timeout_s=60)
