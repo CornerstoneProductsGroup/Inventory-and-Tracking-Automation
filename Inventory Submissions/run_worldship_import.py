@@ -41,12 +41,19 @@ def main() -> int:
         action="store_true",
         help="Kept for the WorldShip Test menu choice. Batch Import already uses Alt, I, I, B.",
     )
+    parser.add_argument(
+        "--test-labels",
+        action="store_true",
+        help="Save labels under the WorldShip Test Labels folder instead of the day's label folders.",
+    )
     args = parser.parse_args()
 
     os.chdir(_HERE)
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     _load_env()
+    if args.test_labels:
+        os.environ["WORLDSHIP_TEST_LABELS"] = "1"
 
     try:
         _ensure_pywinauto()
@@ -59,6 +66,12 @@ def main() -> int:
         return 1
 
     from automation.worldship_batch_import import run_worldship_batch_import_start
+
+    if args.test_labels:
+        from automation.worldship_label_config import enable_test_label_roots
+
+        test_root = enable_test_label_roots()
+        print(f"[worldship] Test labels will be saved under: {test_root}", flush=True)
 
     try:
         result = run_worldship_batch_import_start(

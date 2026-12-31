@@ -51,6 +51,31 @@ LABEL_ROOTS: dict[str, Path] = {
     ),
 }
 
+def test_labels_enabled() -> bool:
+    return (os.environ.get("WORLDSHIP_TEST_LABELS") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def test_label_root() -> Path:
+    return _p(
+        "WORLDSHIP_TEST_LABELS_DIR",
+        str(_PACKING_SLIPS / "zzz - Worldship Shipment Files" / "WorldShip Test Labels"),
+    )
+
+
+def enable_test_label_roots() -> Path:
+    """Point every retailer label folder at the WorldShip test folder."""
+    root = test_label_root()
+    root.mkdir(parents=True, exist_ok=True)
+    for key in list(LABEL_ROOTS):
+        LABEL_ROOTS[key] = root / key
+        LABEL_ROOTS[key].mkdir(parents=True, exist_ok=True)
+    return root
+
+
 # Legacy DFC path (PDFs saved directly under 7-DFC\<Vendor> before routing fix).
 DFC_LEGACY_VENDOR_LABEL_ROOT = _p(
     "WORLDSHIP_DFC_LEGACY_VENDOR_DIR",

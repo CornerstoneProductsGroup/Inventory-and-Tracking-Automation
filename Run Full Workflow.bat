@@ -73,7 +73,7 @@ echo ============================================================
 echo   1  WorldShip Batch Import ^(Alt, I, I, B — CornerstoneMaster^)
 echo   2  UPS.com Online Batch ^(Depot / Special Order / Tractor^)
 echo   3  Export Tracking ^(Batch Export — Depot Shipments CSV^)
-echo   4  WorldShip Test ^(Alt, I, I, B^)
+echo   4  WorldShip Test ^(saves labels to WorldShip Test Labels^)
 echo   0  Back to main menu
 echo.
 choice /C 01234 /N /M "Press 0-4: "
@@ -95,10 +95,10 @@ goto RUN
 
 :WORLDSHIP_TEST
 echo.
-echo WorldShip test — Alt, I, I, B, then Process shipments automatically, then the regular import
+echo WorldShip test — Alt, I, I, B, then save labels to WorldShip Test Labels
 echo.
 pushd "%~dp0Inventory Submissions"
-"%RUNNER%" "run_worldship_import.py" --alt-keys
+"%RUNNER%" "run_worldship_import.py" --alt-keys --test-labels
 set "ERR=!ERRORLEVEL!"
 popd
 goto DONE

@@ -12,6 +12,50 @@ def _log(msg: str) -> None:
     print(f"[worldship/save] {msg}", flush=True)
 
 
+# WorldShip can leave the Save dialog visible while it is not answering.
+# A normal SendMessage / GetWindowText then waits with no limit, and the
+# file-name box stays blank until that wait ends.
+_SMTO_ABORTIFHUNG = 0x0002
+_WM_GETTEXT = 0x000D
+_WM_GETTEXTLENGTH = 0x000E
+_MSG_TIMEOUT_MS = 400
+
+
+def _send_timeout(hwnd: int, msg: int, wparam: int, lparam, timeout_ms: int = _MSG_TIMEOUT_MS):
+    """Send a window message, but give up if the dialog does not answer."""
+    result = ctypes.c_size_t(0)
+    if isinstance(lparam, ctypes.Array):
+        lparam_arg = ctypes.cast(lparam, ctypes.c_void_p)
+    elif lparam is None:
+        lparam_arg = ctypes.c_void_p(0)
+    else:
+        lparam_arg = lparam
+    ok = ctypes.windll.user32.SendMessageTimeoutW(
+        hwnd,
+        msg,
+        wparam,
+        lparam_arg,
+        _SMTO_ABORTIFHUNG,
+        timeout_ms,
+        ctypes.byref(result),
+    )
+    if not ok:
+        return None
+    return int(result.value)
+
+
+def _window_text(hwnd: int, timeout_ms: int = _MSG_TIMEOUT_MS) -> str:
+    if not hwnd:
+        return ""
+    n = _send_timeout(hwnd, _WM_GETTEXTLENGTH, 0, 0, timeout_ms)
+    if not n:
+        return ""
+    buf = ctypes.create_unicode_buffer(int(n) + 2)
+    if _send_timeout(hwnd, _WM_GETTEXT, int(n) + 1, buf, timeout_ms) is None:
+        return ""
+    return buf.value.strip()
+
+
 def _set_clipboard(text: str) -> None:
     import win32clipboard
     import win32con
@@ -251,7 +295,7 @@ def _read_dialog_folder(hwnd: int) -> str:
 
     buf = ctypes.create_unicode_buffer(2048)
     try:
-        n = ctypes.windll.user32.SendMessageW(hwnd, 0x0466, 2048, buf)  # CDM_GETFOLDERPATH
+        n = _send_timeout(hwnd, 0x0466, 2048, buf)  # CDM_GETFOLDERPATH
         if n and buf.value.strip():
             return buf.value.strip()
     except Exception:
@@ -267,7 +311,7 @@ def _read_dialog_folder(hwnd: int) -> str:
             return
         text = ""
         try:
-            text = (win32gui.GetWindowText(child) or "").strip()
+            text = _window_text(child)
         except Exception:
             text = ""
         if cls == "ToolbarWindow32" and text:
@@ -368,7 +412,7 @@ def _notify_filename_edit_changed(edit_hwnd: int) -> None:
         parent = win32gui.GetParent(edit_hwnd)
         ctrl_id = win32gui.GetDlgCtrlID(edit_hwnd)
         if parent and ctrl_id:
-            win32gui.SendMessage(
+            _send_timeout(
                 parent,
                 win32con.WM_COMMAND,
                 (win32con.EN_CHANGE << 16) | (ctrl_id & 0xFFFF),
@@ -443,10 +487,8 @@ def _enter_filename_with_retry(hwnd: int, dest: Path) -> bool:
 
 
 def _dialog_title(hwnd: int) -> str:
-    import win32gui
-
     try:
-        return (win32gui.GetWindowText(hwnd) or "").strip()
+        return _window_text(hwnd)
     except Exception:
         return ""
 
@@ -454,10 +496,25 @@ def _dialog_title(hwnd: int) -> str:
 def _dialog_has_filename_combo(hwnd: int) -> bool:
     import win32gui
 
+    found = False
+
+    def _visit(child: int) -> None:
+        nonlocal found
+        if found:
+            return
+        try:
+            if win32gui.GetClassName(child) == "ComboBoxEx32":
+                found = True
+        except Exception:
+            return
+
     try:
-        return bool(win32gui.FindWindowEx(hwnd, 0, "ComboBoxEx32", None))
+        if win32gui.FindWindowEx(hwnd, 0, "ComboBoxEx32", None):
+            return True
+        _walk_descendants(hwnd, _visit)
     except Exception:
         return False
+    return found
 
 
 def _score_save_dialog(hwnd: int) -> int:
@@ -629,7 +686,7 @@ def _find_save_button_hwnd(parent_hwnd: int) -> int:
             return
         if win32gui.GetClassName(hwnd) != "Button":
             return
-        text = (win32gui.GetWindowText(hwnd) or "").replace("&", "").strip().lower()
+        text = _window_text(hwnd).replace("&", "").strip().lower()
         if text == "save":
             save_btn = hwnd
 
@@ -642,11 +699,12 @@ def _read_edit_text(edit_hwnd: int) -> str:
     import win32gui
 
     try:
-        n = win32gui.SendMessage(edit_hwnd, win32con.WM_GETTEXTLENGTH, 0, 0)
-        if n <= 0:
+        n = _send_timeout(edit_hwnd, win32con.WM_GETTEXTLENGTH, 0, 0)
+        if not n:
             return ""
-        buf = ctypes.create_unicode_buffer(n + 2)
-        win32gui.SendMessage(edit_hwnd, win32con.WM_GETTEXT, n + 1, buf)
+        buf = ctypes.create_unicode_buffer(int(n) + 2)
+        if _send_timeout(edit_hwnd, win32con.WM_GETTEXT, int(n) + 1, buf) is None:
+            return ""
         return buf.value.strip()
     except Exception:
         return ""
@@ -657,8 +715,10 @@ def _set_edit_text(edit_hwnd: int, text: str) -> bool:
     import win32gui
 
     try:
-        win32gui.SendMessage(edit_hwnd, win32con.EM_SETSEL, 0, -1)
-        win32gui.SendMessage(edit_hwnd, win32con.WM_SETTEXT, 0, text)
+        _send_timeout(edit_hwnd, win32con.EM_SETSEL, 0, -1)
+        buf = ctypes.create_unicode_buffer(text)
+        if _send_timeout(edit_hwnd, win32con.WM_SETTEXT, 0, buf) is None:
+            return False
         return True
     except Exception:
         return False
@@ -704,7 +764,7 @@ def _enum_visible_dialog_hwnds() -> list[tuple[int, str]]:
         cls = win32gui.GetClassName(hwnd) or ""
         if cls != "#32770":
             return True
-        title = (win32gui.GetWindowText(hwnd) or "").strip()
+        title = _window_text(hwnd)
         found.append((hwnd, title))
         return True
 
@@ -724,7 +784,7 @@ def _safe_enum_child_text(hwnd: int) -> list[str]:
 
     def _cb(child, _):
         try:
-            text = (win32gui.GetWindowText(child) or "").strip()
+            text = _window_text(child)
             if text:
                 parts.append(text)
         except Exception:
@@ -749,7 +809,7 @@ def _click_ok_on_dialog(hwnd: int, *, label: str = "dialog") -> bool:
             ok_btn = win32gui.GetDlgItem(hwnd, dlg_id)
             if not ok_btn:
                 continue
-            text = (win32gui.GetWindowText(ok_btn) or "").strip().lower().replace("&", "")
+            text = _window_text(ok_btn).lower().replace("&", "")
             if text not in ("ok", ""):
                 continue
             win32gui.PostMessage(ok_btn, win32con.BM_CLICK, 0, 0)
@@ -925,6 +985,7 @@ def _prepare_save_dialog(
     """
     hwnd = find_save_as_dialog_hwnd(log=False) or hwnd
     _focus_dialog(hwnd)
+    started = time.monotonic()
 
     po_label = po or dest.stem
     _log(f"Verify — PO {po_label!r}, SKU {sku!r}")
@@ -950,7 +1011,10 @@ def _prepare_save_dialog(
 
     edit = _file_name_edit_hwnd(hwnd)
     final_name = _read_edit_text(edit) if edit else ""
-    _log(f"Final file name before Save: {final_name!r}")
+    _log(
+        f"Final file name before Save: {final_name!r} "
+        f"({time.monotonic() - started:.1f}s after the save box was ready)"
+    )
     return _assert_ready_to_save(hwnd, dest)
 
 

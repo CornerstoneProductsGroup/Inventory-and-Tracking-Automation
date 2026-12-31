@@ -1551,10 +1551,13 @@ def _build_label_destination(order, vendor_maps: "VendorMapRegistry") -> Path:
         raise ValueError(f"No label root configured for retailer key {order.retailer_key!r}.")
     dest_dir = root / vendor_folder
     if not dest_dir.is_dir():
-        raise FileNotFoundError(
-            f"Vendor folder not found for row {order.row_number}: {dest_dir}\n"
-            f"  SKU={order.sku!r} → vendor {vendor_folder!r}, retailer={order.retailer_raw!r}"
-        )
+        if not root.is_dir():
+            raise FileNotFoundError(
+                f"Label folder not found for row {order.row_number}: {root}\n"
+                f"  SKU={order.sku!r} → vendor {vendor_folder!r}, retailer={order.retailer_raw!r}"
+            )
+        dest_dir.mkdir(exist_ok=True)
+        _log(f"Created vendor folder: {dest_dir}")
     ext = label_extension()
     # Full PURCHASE_ORDER cell (e.g. '48690515 Coarse 10.pdf'), not digits-only.
     filename = f"{order.po}{ext}" if ext else order.po
