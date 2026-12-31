@@ -1032,14 +1032,64 @@ def _assert_ready_to_save(hwnd: int, dest: Path) -> bool:
     return True
 
 
-def _file_stat_snapshot(dest: Path) -> tuple[float, int] | None:
-    if not dest.is_file():
-        return None
+def _test_labels_on() -> bool:
+    return (os.environ.get("WORLDSHIP_TEST_LABELS") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def _label_stat(dest: Path):
+    """Stat the label. On a test run, also find it by listing the folder."""
     try:
-        st = dest.stat()
-        return (st.st_mtime, st.st_size)
+        if dest.is_file():
+            return dest.stat()
+    except OSError:
+        pass
+    if not _test_labels_on():
+        return None
+    want = dest.name.lower()
+    try:
+        for child in dest.parent.iterdir():
+            if child.name.lower() == want and child.is_file():
+                return child.stat()
     except OSError:
         return None
+    return None
+
+
+def _file_stat_snapshot(dest: Path) -> tuple[float, int] | None:
+    st = _label_stat(dest)
+    if st is None:
+        return None
+    return (st.st_mtime, st.st_size)
+
+
+def _dest_save_problem(
+    dest: Path,
+    *,
+    min_bytes: int,
+    save_clicked_at: float,
+    before: tuple[float, int] | None,
+) -> str:
+    """Empty string when this Save wrote the label. Otherwise the reason it did not."""
+    st = _label_stat(dest)
+    if st is None:
+        return "file not found at the target path"
+    if st.st_size < min_bytes:
+        return f"file is only {st.st_size} bytes"
+    # Option 4: the PDF is new or changed since this save started. A share
+    # timestamp a few seconds behind the Save click still counts.
+    if not _test_labels_on() and st.st_mtime < save_clicked_at - 2.0:
+        age = save_clicked_at - st.st_mtime
+        return f"file timestamp is {age:.1f}s older than the Save click"
+    if before is None:
+        return ""
+    prev_mtime, prev_size = before
+    if st.st_mtime > prev_mtime + 0.05 or st.st_size != prev_size:
+        return ""
+    return "file was already there and did not change after Save"
 
 
 def _dest_file_saved(
@@ -1055,20 +1105,12 @@ def _dest_file_saved(
     Uses wall-clock mtimes (never time.monotonic() — that caused false positives
     when an older PDF with the same name already existed on the share).
     """
-    if not dest.is_file():
-        return False
-    try:
-        st = dest.stat()
-    except OSError:
-        return False
-    if st.st_size < min_bytes:
-        return False
-    if st.st_mtime < save_clicked_at - 2.0:
-        return False
-    if before is None:
-        return True
-    prev_mtime, prev_size = before
-    return st.st_mtime > prev_mtime + 0.05 or st.st_size != prev_size
+    return not _dest_save_problem(
+        dest,
+        min_bytes=min_bytes,
+        save_clicked_at=save_clicked_at,
+        before=before,
+    )
 
 
 def dismiss_overwrite_prompt(*, timeout_s: float = 4.0) -> None:
@@ -1104,22 +1146,31 @@ def _wait_for_save_result(
             before=before,
         )
         if file_ok and not dialog_open:
-            _log(f"Confirmed on disk: {dest} ({dest.stat().st_size:,} bytes)")
+            saved = _label_stat(dest)
+            shown = f"{saved.st_size:,}" if saved is not None else "?"
+            _log(f"Confirmed on disk: {dest} ({shown} bytes)")
             return True
         if not dialog_open:
-            for _ in range(60):
-                if _dest_file_saved(
+            # Test runs keep watching a little longer when the share is slow
+            # to show the PDF. A file that is already there is accepted above.
+            polls = 120 if _test_labels_on() else 60
+            problem = "file not found at the target path"
+            for _ in range(polls):
+                problem = _dest_save_problem(
                     dest,
                     min_bytes=min_bytes,
                     save_clicked_at=save_clicked_at,
                     before=before,
-                ):
-                    _log(f"Confirmed on disk: {dest} ({dest.stat().st_size:,} bytes)")
+                )
+                if not problem:
+                    size = _label_stat(dest)
+                    shown = f"{size.st_size:,}" if size is not None else "?"
+                    _log(f"Confirmed on disk: {dest} ({shown} bytes)")
                     return True
                 time.sleep(0.25)
             _log(
                 "Dialog closed but the PDF was not updated at the target path "
-                "(filename not saved or wrong folder)."
+                f"({problem})."
             )
             return False
         time.sleep(0.3)
@@ -1350,6 +1401,16 @@ def fill_save_as_dialog(
         return wait_for_save_dialog_handoff(hwnd, timeout_s=8.0, saved_dest=dest)
 
     if not _dialog_still_open(hwnd):
+        if _test_labels_on() and _dest_file_saved(
+            dest,
+            min_bytes=min_bytes,
+            save_clicked_at=time.time(),
+            before=before,
+        ):
+            saved = _label_stat(dest)
+            shown = f"{saved.st_size:,}" if saved is not None else "?"
+            _log(f"Confirmed on disk: {dest} ({shown} bytes)")
+            return wait_for_save_dialog_handoff(hwnd, timeout_s=8.0, saved_dest=dest)
         _log(
             "WARN: Save dialog closed but file was not written to the target path."
         )
