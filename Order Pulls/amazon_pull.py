@@ -600,48 +600,77 @@ def _select_all_orders(page) -> None:
     _log("Checked the all-orders box.")
 
 
-def _print_packing_slips(page) -> None:
-    """Click Print Packing Slip(s), then leave Playwright alone.
-
-    Amazon opens a new window and calls window.print(). That freezes the
-    browser until the print panel closes, so any Playwright check after the
-    click can hang. The save step talks to the print window directly.
-    """
-    button = page.locator(
+def _packing_slip_button(page):
+    return page.locator(
         "input.a-button-input[value='Print Packing Slip(s)'], "
         "input[type='submit'][value='Print Packing Slip(s)']"
     )
-    clicked = False
-    try:
-        if button.count() > 0 and button.first.is_visible():
-            button.first.evaluate("el => setTimeout(() => el.click(), 50)")
-            clicked = True
-        elif _click_visible_text(page, r"Print Packing Slip"):
-            clicked = True
-    except Exception:
-        clicked = False
-    if not clicked:
-        raise RuntimeError("Print Packing Slip(s) button was not found.")
-    _log("Clicked Print Packing Slip(s); saving from the print window.")
 
 
-def _save_packing_slip_pdf(dest: Path) -> None:
-    if str(HERE) not in sys.path:
-        sys.path.insert(0, str(HERE))
-    if str(INV_DIR) not in sys.path:
-        sys.path.insert(0, str(INV_DIR))
-    import sps_pull
-
-    sps_pull.log = log
+def _save_download(download, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         dest.unlink()
-    _log("Saving the packing slips from the print window.")
-    if not sps_pull._save_via_print_preview(dest):
-        raise RuntimeError("Chrome print window did not appear for the packing slips.")
+    download.save_as(str(dest))
     if not dest.is_file() or dest.stat().st_size < 800:
         raise RuntimeError(f"Packing-slip PDF was not saved: {dest}")
     _log(f"Saved {dest}")
+
+
+def _save_from_save_as_dialog(dest: Path) -> bool:
+    if str(INV_DIR) not in sys.path:
+        sys.path.insert(0, str(INV_DIR))
+    from automation.windows_save_as import fill_save_as_dialog, find_save_as_dialog_hwnd
+
+    hwnd = find_save_as_dialog_hwnd(log=False)
+    if not hwnd:
+        return False
+    _log("Save popup is open; saving the packing-slip PDF.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest.unlink()
+    if not fill_save_as_dialog(dest, timeout_s=60, dialog_hwnd=hwnd):
+        raise RuntimeError(f"Save As did not write {dest}")
+    if not dest.is_file() or dest.stat().st_size < 800:
+        raise RuntimeError(f"Packing-slip PDF was not saved: {dest}")
+    _log(f"Saved {dest}")
+    return True
+
+
+def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
+    """Alt+click Print Packing Slip(s) so Amazon opens a tab and a save prompt."""
+    context = page.context
+    button = _packing_slip_button(page)
+    if button.count() == 0 or not button.first.is_visible():
+        raise RuntimeError("Print Packing Slip(s) button was not found.")
+
+    downloads = []
+
+    def _on_download(download) -> None:
+        downloads.append(download)
+
+    context.on("download", _on_download)
+    try:
+        _log("Alt+click Print Packing Slip(s).")
+        button.first.click(modifiers=["Alt"], timeout=10_000)
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if downloads:
+                _log("Packing-slip download started.")
+                _save_download(downloads[0], dest)
+                return
+            if _save_from_save_as_dialog(dest):
+                return
+            page.wait_for_timeout(400)
+        _dump(page)
+        raise RuntimeError(
+            "Alt+click opened the packing slips, but no save popup or PDF download appeared."
+        )
+    finally:
+        try:
+            context.remove_listener("download", _on_download)
+        except Exception:
+            pass
 
 
 def _close_extra_pages(context, keep) -> None:
@@ -704,9 +733,7 @@ def run_amazon_pull(*, dry_run: bool, order_date: dt.date | None) -> int:
             for order_id in order_ids:
                 _log(f"  {order_id}")
             _select_all_orders(page)
-            _print_packing_slips(page)
-            _save_packing_slip_pdf(dest)
-            time.sleep(1.0)
+            _alt_click_and_save_packing_slips(page, dest)
             _close_extra_pages(context, page)
             page.bring_to_front()
             _log(f"Back on the orders page ({_url(page)}).")
