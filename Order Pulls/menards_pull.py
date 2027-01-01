@@ -872,16 +872,26 @@ def _field_visible(page, selector: str) -> bool:
         return False
 
 
+_USERNAME_SELECTOR = "#username, input[name='username']"
+_PASSWORD_SELECTOR = "#password, input[name='password'], input[type='password']"
+
+
 def _login_form_visible(page) -> bool:
     """Username and password, or only password when the account is already chosen."""
-    return _field_visible(page, "#username") or _field_visible(page, "#password, input[type='password']")
+    return _field_visible(page, _USERNAME_SELECTOR) or _field_visible(page, _PASSWORD_SELECTOR)
 
 
 def _fill_menards_sign_on(page, username: str, password: str) -> None:
-    password_box = page.locator("#password, input[type='password']").first
+    password_box = page.locator(_PASSWORD_SELECTOR).first
     password_box.wait_for(state="visible", timeout=30_000)
-    if _field_visible(page, "#username"):
-        page.fill("#username", username)
+    # The username box can show up with the password box, or stay hidden
+    # when PingOne already has the account chosen.
+    for _ in range(6):
+        if _field_visible(page, _USERNAME_SELECTOR):
+            break
+        page.wait_for_timeout(250)
+    if _field_visible(page, _USERNAME_SELECTOR):
+        page.locator(_USERNAME_SELECTOR).first.fill(username)
         _log("Menards username and password entered.")
     else:
         _log("Menards account is already chosen. Entering the password.")

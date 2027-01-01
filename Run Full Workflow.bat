@@ -163,10 +163,12 @@ echo   1  Run
 echo   2  Dry runs
 echo   3  Menards
 echo   4  Menards dry run
+echo   5  Amazon dry run
 echo   0  Back to main menu
 echo.
-choice /C 01234 /N /M "Press 0-4: "
-REM 0=1 1=2 2=3 3=4 4=5
+choice /C 012345 /N /M "Press 0-5: "
+REM 0=1 1=2 2=3 3=4 4=5 5=6
+if errorlevel 6 goto PULL_AMAZON_DRY
 if errorlevel 5 goto PULL_MENARDS_DRY
 if errorlevel 4 goto PULL_MENARDS
 if errorlevel 3 goto PULL_DRY
@@ -198,6 +200,17 @@ echo Menards dry run — sign in, open New Orders, close when nothing is waiting
 echo.
 pushd "%~dp0Order Pulls"
 "%RUNNER%" "menards_pull.py" --dry-run
+set "ERR=!ERRORLEVEL!"
+popd
+goto DONE
+
+:PULL_AMAZON_DRY
+echo.
+echo Amazon dry run — Chrome, Seller Fulfilled orders, last 14 days, packing-slip PDF
+echo If Amazon asks for the authenticator code, enter it in the Chrome window.
+echo.
+pushd "%~dp0Order Pulls"
+"%RUNNER%" "amazon_pull.py" --dry-run
 set "ERR=!ERRORLEVEL!"
 popd
 goto DONE
