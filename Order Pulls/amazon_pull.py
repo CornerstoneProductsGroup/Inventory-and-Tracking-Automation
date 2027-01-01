@@ -648,8 +648,7 @@ def _wait_for_packing_slip_page(page):
     raise RuntimeError("Ctrl+click did not open the packing-slip tab.")
 
 
-def _focus_amazon_chrome() -> None:
-    import win32con
+def _amazon_chrome_hwnd() -> int:
     import win32gui
 
     found: list[int] = []
@@ -664,14 +663,75 @@ def _focus_amazon_chrome() -> None:
         return True
 
     win32gui.EnumWindows(_enum, None)
-    if not found:
+    return found[0] if found else 0
+
+
+def _force_foreground(hwnd: int) -> None:
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+
+    if not hwnd:
         return
-    hwnd = found[0]
     try:
+        foreground = win32gui.GetForegroundWindow()
+        current_tid = win32api.GetCurrentThreadId()
+        foreground_tid, _ = win32process.GetWindowThreadProcessId(foreground)
+        target_tid, _ = win32process.GetWindowThreadProcessId(hwnd)
+        win32process.AttachThreadInput(current_tid, foreground_tid, True)
+        win32process.AttachThreadInput(current_tid, target_tid, True)
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
         win32gui.SetForegroundWindow(hwnd)
+        win32process.AttachThreadInput(current_tid, foreground_tid, False)
+        win32process.AttachThreadInput(current_tid, target_tid, False)
+    except Exception:
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
+
+def _focus_amazon_chrome() -> None:
+    _force_foreground(_amazon_chrome_hwnd())
+
+
+def _click_screen(x: int, y: int) -> None:
+    import ctypes
+    import win32api
+    import win32con
+
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
+    win32api.SetCursorPos((int(x), int(y)))
+    time.sleep(0.05)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+
+
+def _click_print_cancel() -> None:
+    """Click Cancel on Chrome's print panel. Escape alone has left that panel open."""
+    import win32gui
+
+    hwnd = _amazon_chrome_hwnd()
+    if not hwnd:
+        _log("Amazon Chrome window was not found for the print Cancel click.")
+        return
+    _force_foreground(hwnd)
+    time.sleep(0.2)
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    # Cancel sits at the bottom-right of Chrome's print panel.
+    spots = (
+        (right - 78, bottom - 46),
+        (right - 92, bottom - 52),
+        (right - 64, bottom - 40),
+    )
+    for x, y in spots:
+        _log(f"Clicking print Cancel at {x},{y}.")
+        _click_screen(x, y)
+        time.sleep(0.35)
 
 
 def _send_ctrl_tab() -> None:
@@ -724,24 +784,44 @@ def _send_escape() -> None:
 
 
 def _save_packing_slip_tab_pdf(slip, dest: Path) -> None:
-    """Save the packing-slip tab as PDF without the printer dropdown."""
+    """Close the printer panel, then save the packing-slip tab as PDF."""
+    import threading
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         dest.unlink()
-    _focus_amazon_chrome()
     _log("Closing the printer window so the packing slips can be saved as PDF.")
+    _click_print_cancel()
     _send_escape()
-    time.sleep(1.2)
+    time.sleep(1.0)
     _log("Saving the packing-slip tab as PDF.")
-    cdp = slip.context.new_cdp_session(slip)
-    try:
-        cdp.send("Emulation.setEmulatedMedia", {"media": "print"})
-    except Exception:
-        pass
-    result = cdp.send(
-        "Page.printToPDF",
-        {"printBackground": True, "preferCSSPageSize": True},
-    )
+
+    box: dict = {}
+
+    def _print() -> None:
+        try:
+            cdp = slip.context.new_cdp_session(slip)
+            try:
+                cdp.send("Emulation.setEmulatedMedia", {"media": "print"})
+            except Exception:
+                pass
+            box["result"] = cdp.send(
+                "Page.printToPDF",
+                {"printBackground": True, "preferCSSPageSize": True},
+            )
+        except Exception as exc:
+            box["error"] = exc
+
+    worker = threading.Thread(target=_print, daemon=True)
+    worker.start()
+    worker.join(25)
+    if worker.is_alive():
+        raise RuntimeError(
+            "Saving the packing-slip PDF timed out. The print window may still be open."
+        )
+    if box.get("error"):
+        raise RuntimeError(f"Could not save the packing-slip PDF: {box['error']}")
+    result = box.get("result") or {}
     data = base64.b64decode(result.get("data") or "")
     if len(data) < 800 or not data.startswith(b"%PDF"):
         raise RuntimeError("Packing-slip PDF was empty.")
