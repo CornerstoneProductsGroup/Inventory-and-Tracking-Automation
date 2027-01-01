@@ -637,8 +637,39 @@ def _save_from_save_as_dialog(dest: Path) -> bool:
     return True
 
 
-def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
-    """Ctrl+click Print Packing Slip(s) so Amazon opens a tab and a save prompt."""
+def _switch_to_packing_slip_tab(page) -> None:
+    """Ctrl+click leaves the orders tab in front. Ctrl+Tab opens the packing-slip tab."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if len(page.context.pages) > 1:
+            break
+        time.sleep(0.3)
+    page.bring_to_front()
+    page.keyboard.press("Control+Tab")
+    time.sleep(1.0)
+    _log("Switched to the packing-slip tab.")
+
+
+def _save_print_preview_pdf(dest: Path) -> bool:
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import sps_pull
+
+    sps_pull.log = log
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest.unlink()
+    _log("Choosing Save as PDF on the packing-slip tab.")
+    if not sps_pull._save_via_print_preview(dest):
+        return False
+    if not dest.is_file() or dest.stat().st_size < 800:
+        raise RuntimeError(f"Packing-slip PDF was not saved: {dest}")
+    _log(f"Saved {dest}")
+    return True
+
+
+def _ctrl_click_and_save_packing_slips(page, dest: Path) -> None:
+    """Ctrl+click Print Packing Slip(s), switch to that tab, then Save as PDF."""
     context = page.context
     button = _packing_slip_button(page)
     if button.count() == 0 or not button.first.is_visible():
@@ -653,6 +684,7 @@ def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
     try:
         _log("Ctrl+click Print Packing Slip(s).")
         button.first.click(modifiers=["Control"], timeout=10_000)
+        _switch_to_packing_slip_tab(page)
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             if downloads:
@@ -661,10 +693,12 @@ def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
                 return
             if _save_from_save_as_dialog(dest):
                 return
-            page.wait_for_timeout(400)
+            if _save_print_preview_pdf(dest):
+                return
+            time.sleep(0.4)
         _dump(page)
         raise RuntimeError(
-            "Ctrl+click opened the packing slips, but no save popup or PDF download appeared."
+            "The packing-slip tab opened, but Save as PDF did not save the file."
         )
     finally:
         try:
@@ -733,7 +767,7 @@ def run_amazon_pull(*, dry_run: bool, order_date: dt.date | None) -> int:
             for order_id in order_ids:
                 _log(f"  {order_id}")
             _select_all_orders(page)
-            _alt_click_and_save_packing_slips(page, dest)
+            _ctrl_click_and_save_packing_slips(page, dest)
             _close_extra_pages(context, page)
             page.bring_to_front()
             _log(f"Back on the orders page ({_url(page)}).")
