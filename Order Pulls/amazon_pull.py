@@ -183,108 +183,161 @@ def _needs_code(page) -> bool:
     return False
 
 
-def _account_picker_open(page) -> bool:
-    if _visible_text(page, r"^Switch Accounts$"):
-        return True
-    url = _url(page).lower()
-    if any(token in url for token in ("account-switcher", "merchant-picker", "accountpicker")):
-        return True
-    text = _body_text(page).lower()
-    return "switch accounts" in text and "homeselects" in text and "united states" in text
-
-
-def _header_is_homeselects_us(page) -> bool:
-    text = _body_text(page)
-    return bool(re.search(r"HomeSelects\s+United States", text, re.I))
-
-
-def _switch_accounts_panel(page):
-    heading = page.get_by_text(re.compile(r"^Switch Accounts$", re.I))
+def _box_y(locator) -> float | None:
     try:
-        if heading.count() == 0 or not heading.first.is_visible():
-            return None
+        box = locator.bounding_box()
     except Exception:
         return None
-    panel = heading.first.locator(
-        "xpath=ancestor::*[contains(., 'HomeSelects') or contains(., 'EZPOLE')][1]"
-    )
-    try:
-        if panel.count() > 0:
-            return panel
-    except Exception:
-        pass
-    return heading.first.locator("xpath=ancestor::*[self::div or self::section][1]")
+    if not box:
+        return None
+    return float(box["y"])
 
 
-def _click_in_panel(panel, label: str) -> bool:
-    loc = panel.get_by_text(re.compile(rf"^{re.escape(label)}$", re.I))
+def _visible_exact(page, label: str):
+    loc = page.get_by_text(re.compile(rf"^{re.escape(label)}$", re.I))
     try:
-        count = min(loc.count(), 8)
+        count = min(loc.count(), 12)
     except Exception:
-        return False
+        return []
+    found = []
     for i in range(count):
         item = loc.nth(i)
         try:
             if item.is_visible():
-                item.click(timeout=8_000)
-                return True
+                found.append(item)
+        except Exception:
+            continue
+    return found
+
+
+def _click_exact_below(page, label: str, min_y: float) -> bool:
+    for item in _visible_exact(page, label):
+        y = _box_y(item)
+        if y is None or y <= min_y + 4:
+            continue
+        try:
+            item.click(timeout=8_000)
+            return True
         except Exception:
             continue
     return False
 
 
-def _choose_homeselects_united_states(page) -> bool:
-    """Pick HomeSelects, then United States, when Amazon asks for an account."""
-    if not _account_picker_open(page):
-        if _header_is_homeselects_us(page):
-            return False
-        return False
-
-    _log("Amazon account selection is open. Choosing HomeSelects, then United States.")
-    panel = _switch_accounts_panel(page)
-    scope = panel if panel is not None else page
-
-    us_visible = False
+def _account_switcher(page):
+    """Header control that shows the current merchant and marketplace."""
+    loc = page.locator("button, [role='button'], a, div, span").filter(
+        has_text=re.compile(r"United States", re.I)
+    ).filter(has_text=re.compile(r"HomeSelects|EZPOLE", re.I))
     try:
-        us = scope.get_by_text(re.compile(r"^United States$", re.I))
-        us_visible = us.count() > 0 and us.first.is_visible()
+        count = min(loc.count(), 20)
     except Exception:
-        us_visible = False
+        count = 0
+    best = None
+    best_area = None
+    for i in range(count):
+        item = loc.nth(i)
+        try:
+            if not item.is_visible():
+                continue
+            box = item.bounding_box()
+        except Exception:
+            continue
+        if not box:
+            continue
+        area = float(box["width"]) * float(box["height"])
+        if area < 400 or area > 80_000:
+            continue
+        if best_area is None or area < best_area:
+            best = item
+            best_area = area
+    return best
 
-    if not us_visible:
-        if not _click_in_panel(scope, "HomeSelects"):
-            if not _click_visible_text(page, r"^HomeSelects$"):
-                _dump(page)
-                raise RuntimeError("Could not click HomeSelects on the Amazon account list.")
-        page.wait_for_timeout(800)
 
-    if not _click_in_panel(scope, "United States"):
-        if not _click_visible_text(page, r"^United States$"):
+def _header_account_text(page) -> str:
+    switcher = _account_switcher(page)
+    if switcher is not None:
+        try:
+            return re.sub(r"\s+", " ", switcher.inner_text() or "").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _header_is_homeselects_us(page) -> bool:
+    text = _header_account_text(page)
+    return bool(re.search(r"HomeSelects", text, re.I) and re.search(r"United States", text, re.I))
+
+
+def _account_picker_open(page) -> bool:
+    return bool(_visible_exact(page, "Switch Accounts"))
+
+
+def _open_account_picker(page) -> None:
+    if _account_picker_open(page):
+        return
+    switcher = _account_switcher(page)
+    if switcher is not None:
+        _log(f"Opening Switch Accounts (currently {_header_account_text(page)!r}).")
+        switcher.click(timeout=8_000)
+    else:
+        clicked = False
+        for label in ("EZPOLE Flagpoles", "United States"):
+            items = _visible_exact(page, label)
+            if not items:
+                continue
+            items[0].click(timeout=8_000)
+            clicked = True
+            break
+        if not clicked:
             _dump(page)
-            raise RuntimeError("Could not click United States for HomeSelects.")
-    page.wait_for_timeout(2_000)
-    _log("Selected HomeSelects / United States.")
+            raise RuntimeError("Could not open the Amazon account menu.")
+    page.wait_for_timeout(800)
+    if not _account_picker_open(page):
+        _dump(page)
+        raise RuntimeError("Amazon Switch Accounts menu did not open.")
+
+
+def _choose_homeselects_united_states(page) -> bool:
+    """Open Switch Accounts and pick HomeSelects, then United States."""
+    if _header_is_homeselects_us(page) and not _account_picker_open(page):
+        return False
+    _open_account_picker(page)
+    heading = _visible_exact(page, "Switch Accounts")
+    if not heading:
+        _dump(page)
+        raise RuntimeError("Switch Accounts heading was not visible.")
+    menu_y = _box_y(heading[0]) or 0
+    _log("Choosing HomeSelects, then United States.")
+    if not _click_exact_below(page, "HomeSelects", menu_y):
+        _dump(page)
+        raise RuntimeError("Could not click HomeSelects in Switch Accounts.")
+    page.wait_for_timeout(700)
+    home_y = menu_y
+    for item in _visible_exact(page, "HomeSelects"):
+        y = _box_y(item)
+        if y is not None and y > menu_y:
+            home_y = y
+            break
+    if not _click_exact_below(page, "United States", home_y):
+        _dump(page)
+        raise RuntimeError("Could not click United States under HomeSelects.")
+    page.wait_for_timeout(2_500)
     return True
 
 
 def _ensure_homeselects_united_states(page) -> None:
-    if _choose_homeselects_united_states(page):
-        return
-    if _header_is_homeselects_us(page):
+    if _header_is_homeselects_us(page) and not _account_picker_open(page):
         _log("Amazon account is already HomeSelects / United States.")
         return
-    # Header is a different merchant or marketplace — open Switch Accounts.
-    for label in ("HomeSelects", "EZPOLE Flagpoles", "United States"):
-        if _click_visible_text(page, rf"^{re.escape(label)}$"):
-            page.wait_for_timeout(800)
-            break
+    _choose_homeselects_united_states(page)
     if _account_picker_open(page):
-        _choose_homeselects_united_states(page)
-        return
-    if _header_is_homeselects_us(page):
-        _log("Amazon account is already HomeSelects / United States.")
-        return
-    _log("WARN: HomeSelects / United States was not confirmed on the Amazon header.")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+    if not _header_is_homeselects_us(page):
+        _dump(page)
+        current = _header_account_text(page) or "(unknown)"
+        raise RuntimeError(f"Amazon account is {current}, not HomeSelects / United States.")
+    _log("Amazon account is HomeSelects / United States.")
 
 
 def _signed_in(page) -> bool:
