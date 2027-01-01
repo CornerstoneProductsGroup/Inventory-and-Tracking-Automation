@@ -183,8 +183,112 @@ def _needs_code(page) -> bool:
     return False
 
 
+def _account_picker_open(page) -> bool:
+    if _visible_text(page, r"^Switch Accounts$"):
+        return True
+    url = _url(page).lower()
+    if any(token in url for token in ("account-switcher", "merchant-picker", "accountpicker")):
+        return True
+    text = _body_text(page).lower()
+    return "switch accounts" in text and "homeselects" in text and "united states" in text
+
+
+def _header_is_homeselects_us(page) -> bool:
+    text = _body_text(page)
+    return bool(re.search(r"HomeSelects\s+United States", text, re.I))
+
+
+def _switch_accounts_panel(page):
+    heading = page.get_by_text(re.compile(r"^Switch Accounts$", re.I))
+    try:
+        if heading.count() == 0 or not heading.first.is_visible():
+            return None
+    except Exception:
+        return None
+    panel = heading.first.locator(
+        "xpath=ancestor::*[contains(., 'HomeSelects') or contains(., 'EZPOLE')][1]"
+    )
+    try:
+        if panel.count() > 0:
+            return panel
+    except Exception:
+        pass
+    return heading.first.locator("xpath=ancestor::*[self::div or self::section][1]")
+
+
+def _click_in_panel(panel, label: str) -> bool:
+    loc = panel.get_by_text(re.compile(rf"^{re.escape(label)}$", re.I))
+    try:
+        count = min(loc.count(), 8)
+    except Exception:
+        return False
+    for i in range(count):
+        item = loc.nth(i)
+        try:
+            if item.is_visible():
+                item.click(timeout=8_000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _choose_homeselects_united_states(page) -> bool:
+    """Pick HomeSelects, then United States, when Amazon asks for an account."""
+    if not _account_picker_open(page):
+        if _header_is_homeselects_us(page):
+            return False
+        return False
+
+    _log("Amazon account selection is open. Choosing HomeSelects, then United States.")
+    panel = _switch_accounts_panel(page)
+    scope = panel if panel is not None else page
+
+    us_visible = False
+    try:
+        us = scope.get_by_text(re.compile(r"^United States$", re.I))
+        us_visible = us.count() > 0 and us.first.is_visible()
+    except Exception:
+        us_visible = False
+
+    if not us_visible:
+        if not _click_in_panel(scope, "HomeSelects"):
+            if not _click_visible_text(page, r"^HomeSelects$"):
+                _dump(page)
+                raise RuntimeError("Could not click HomeSelects on the Amazon account list.")
+        page.wait_for_timeout(800)
+
+    if not _click_in_panel(scope, "United States"):
+        if not _click_visible_text(page, r"^United States$"):
+            _dump(page)
+            raise RuntimeError("Could not click United States for HomeSelects.")
+    page.wait_for_timeout(2_000)
+    _log("Selected HomeSelects / United States.")
+    return True
+
+
+def _ensure_homeselects_united_states(page) -> None:
+    if _choose_homeselects_united_states(page):
+        return
+    if _header_is_homeselects_us(page):
+        _log("Amazon account is already HomeSelects / United States.")
+        return
+    # Header is a different merchant or marketplace — open Switch Accounts.
+    for label in ("HomeSelects", "EZPOLE Flagpoles", "United States"):
+        if _click_visible_text(page, rf"^{re.escape(label)}$"):
+            page.wait_for_timeout(800)
+            break
+    if _account_picker_open(page):
+        _choose_homeselects_united_states(page)
+        return
+    if _header_is_homeselects_us(page):
+        _log("Amazon account is already HomeSelects / United States.")
+        return
+    _log("WARN: HomeSelects / United States was not confirmed on the Amazon header.")
+
+
 def _signed_in(page) -> bool:
-    if _is_sign_in(page) or _needs_code(page):
+    if _is_sign_in(page) or _needs_code(page) or _account_picker_open(page):
         return False
     url = _url(page).lower()
     if "sellercentral.amazon.com" not in url:
@@ -245,6 +349,9 @@ def _wait_for_login(page, *, email: str, password: str) -> None:
     submitted = False
     last_prompt = 0.0
     while time.monotonic() < deadline:
+        if _account_picker_open(page):
+            _choose_homeselects_united_states(page)
+            continue
         if _signed_in(page):
             _log(f"Amazon signed in ({_url(page)}).")
             return
@@ -284,6 +391,7 @@ def _ensure_home(page, email: str, password: str):
             page.wait_for_timeout(1_500)
             if not _signed_in(page):
                 _wait_for_login(page, email=email, password=password)
+    _ensure_homeselects_united_states(page)
     _log(f"Amazon home is open ({_url(page)}).")
     return page
 
@@ -558,6 +666,7 @@ def run_amazon_pull(*, dry_run: bool, order_date: dt.date | None) -> int:
                 _wait_for_login(page, email=email, password=password)
                 page.goto(ORDERS_URL, wait_until="domcontentloaded", timeout=120_000)
                 page.wait_for_timeout(2_000)
+            _ensure_homeselects_united_states(page)
             _ensure_seller_fulfilled(page)
             _ensure_last_14_days(page)
             order_ids = _order_ids(page)
