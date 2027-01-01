@@ -647,68 +647,57 @@ def _wait_for_packing_slip_page(page):
     raise RuntimeError("Ctrl+click did not open the packing-slip tab.")
 
 
-def _click_packing_slip_browser_tab() -> bool:
-    """Click the packing-slip tab in the Chrome tab strip."""
-    try:
-        from pywinauto import Desktop
-    except Exception:
-        return False
-    try:
-        windows = Desktop(backend="uia").windows()
-    except Exception:
-        return False
-    for win in windows:
-        try:
-            title = win.window_text() or ""
-            cls = win.element_info.class_name or ""
-        except Exception:
-            continue
-        if "Chrome_WidgetWin" not in cls and "Chrome" not in cls:
-            continue
-        if not any(token in title.lower() for token in ("amazon", "manage orders", "packing", "seller")):
-            continue
-        try:
-            tabs = win.descendants(control_type="TabItem")
-        except Exception:
-            continue
-        chosen = None
-        for tab in tabs:
-            try:
-                name = (tab.window_text() or "").strip()
-            except Exception:
-                continue
-            low = name.lower()
-            if "packing" in low or "orders/packing-slip" in low:
-                chosen = tab
-                break
-            if name and "manage orders" not in low and chosen is None:
-                chosen = tab
-        if chosen is None:
-            continue
-        try:
-            chosen.click_input()
+def _focus_amazon_chrome() -> None:
+    import win32con
+    import win32gui
+
+    found: list[int] = []
+
+    def _enum(hwnd, _extra) -> bool:
+        if not win32gui.IsWindowVisible(hwnd):
             return True
-        except Exception:
-            try:
-                chosen.select()
-                return True
-            except Exception:
-                continue
-    return False
+        title = (win32gui.GetWindowText(hwnd) or "").lower()
+        cls = win32gui.GetClassName(hwnd) or ""
+        if cls == "Chrome_WidgetWin_1" and "amazon" in title:
+            found.append(hwnd)
+        return True
+
+    win32gui.EnumWindows(_enum, None)
+    if not found:
+        return
+    hwnd = found[0]
+    try:
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def _send_ctrl_tab() -> None:
+    """Browser-level Ctrl+Tab. Playwright page keys do not change Chrome tabs."""
+    import win32api
+    import win32con
+
+    win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
+    win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.15)
+    win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
+    time.sleep(0.15)
+    win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
+    win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
 def _switch_to_packing_slip_tab(page):
-    """Ctrl+click opens the packing slips in a background tab. Activate that tab."""
+    """Ctrl+click opens the packing slips in the next tab. Ctrl+Tab goes to it."""
     slip = _wait_for_packing_slip_page(page)
-    try:
-        slip.bring_to_front()
-    except Exception as exc:
-        _log(f"Packing-slip tab focus failed: {exc}")
-    if _click_packing_slip_browser_tab():
-        _log("Clicked the packing-slip tab.")
-    else:
-        _log("Packing-slip tab is in front.")
+    _focus_amazon_chrome()
+    time.sleep(0.3)
+    _send_ctrl_tab()
     time.sleep(1.0)
+    _log("Pressed Ctrl+Tab to the packing-slip tab.")
     return slip
 
 
