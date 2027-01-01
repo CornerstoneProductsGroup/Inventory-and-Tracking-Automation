@@ -600,56 +600,38 @@ def _select_all_orders(page) -> None:
     _log("Checked the all-orders box.")
 
 
-def _print_packing_slips(page):
+def _print_packing_slips(page) -> None:
+    """Open the packing-slip window. Do not touch that window afterward.
+
+    Amazon calls window.print() in the new window, which freezes the page
+    until the print panel closes. A Playwright wait on that window hangs.
+    """
     context = page.context
+    before = len(context.pages)
     button = page.locator(
         "input.a-button-input[value='Print Packing Slip(s)'], "
         "input[type='submit'][value='Print Packing Slip(s)']"
     )
     clicked = False
-    popup = None
     try:
-        with context.expect_page(timeout=20_000) as pending:
-            if button.count() > 0 and button.first.is_visible():
-                button.first.click(timeout=10_000)
-                clicked = True
-            elif _click_visible_text(page, r"Print Packing Slip"):
-                clicked = True
-            else:
-                raise RuntimeError("Print Packing Slip(s) button was not found.")
-        popup = pending.value
+        if button.count() > 0 and button.first.is_visible():
+            button.first.evaluate("el => setTimeout(() => el.click(), 50)")
+            clicked = True
+        elif _click_visible_text(page, r"Print Packing Slip"):
+            clicked = True
     except Exception:
-        if not clicked:
-            if button.count() > 0:
-                button.first.click(timeout=10_000)
-                clicked = True
-            elif not _click_visible_text(page, r"Print Packing Slip"):
-                raise RuntimeError("Print Packing Slip(s) button was not found.")
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and popup is None:
-            for extra in context.pages:
-                if extra is page:
-                    continue
-                if "packing-slip" in _url(extra).lower() or "packing" in _url(extra).lower():
-                    popup = extra
-                    break
-            if popup is None:
-                page.wait_for_timeout(400)
-    if popup is None:
-        for extra in context.pages:
-            if extra is not page and "packing-slip" in _url(extra).lower():
-                popup = extra
-                break
-    if popup is None:
-        _dump(page)
-        raise RuntimeError("Print Packing Slip(s) did not open the packing-slip window.")
-    popup.bring_to_front()
-    try:
-        popup.wait_for_load_state("domcontentloaded", timeout=30_000)
-    except Exception:
-        pass
-    _log(f"Packing-slip window: {_url(popup)}")
-    return popup
+        clicked = False
+    if not clicked:
+        raise RuntimeError("Print Packing Slip(s) button was not found.")
+    _log("Clicked Print Packing Slip(s); waiting for the print window.")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if len(context.pages) > before:
+            _log("Packing-slip print window opened.")
+            return
+        time.sleep(0.3)
+    _dump(page)
+    raise RuntimeError("Print Packing Slip(s) did not open the packing-slip window.")
 
 
 def _save_packing_slip_pdf(dest: Path) -> None:
@@ -663,6 +645,7 @@ def _save_packing_slip_pdf(dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         dest.unlink()
+    _log("Saving the packing slips from the print window.")
     if not sps_pull._save_via_print_preview(dest):
         raise RuntimeError("Chrome print window did not appear for the packing slips.")
     if not dest.is_file() or dest.stat().st_size < 800:
@@ -730,12 +713,8 @@ def run_amazon_pull(*, dry_run: bool, order_date: dt.date | None) -> int:
             for order_id in order_ids:
                 _log(f"  {order_id}")
             _select_all_orders(page)
-            packing = _print_packing_slips(page)
+            _print_packing_slips(page)
             _save_packing_slip_pdf(dest)
-            try:
-                packing.close()
-            except Exception:
-                pass
             _close_extra_pages(context, page)
             page.bring_to_front()
             _log(f"Back on the orders page ({_url(page)}).")
