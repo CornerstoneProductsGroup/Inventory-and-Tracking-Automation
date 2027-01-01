@@ -714,6 +714,8 @@ def _first_visible(locator):
 
 def _partner_access_portal(page) -> bool:
     """PingOne launcher at /myapps, with the Partners application tile."""
+    if _login_form_visible(page):
+        return False
     url = page.url.lower()
     if "greeting.html" in url or "/signon" in url:
         return False
@@ -870,13 +872,26 @@ def _login_form_visible(page) -> bool:
         return False
 
 
+def _wait_for_login_or_portal(page) -> None:
+    """The login redirect touches /myapps, then opens the username page."""
+    for _ in range(40):
+        url = page.url.lower()
+        if _login_form_visible(page) or "/signon" in url or "greeting.html" in url:
+            return
+        if _partner_access_portal(page):
+            page.wait_for_timeout(2_000)
+            url = page.url.lower()
+            if _login_form_visible(page) or "/signon" in url or "greeting.html" in url:
+                return
+            if _partner_access_portal(page):
+                return
+        page.wait_for_timeout(500)
+
+
 def _sign_in(page, username: str, password: str):
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
-    # A saved session skips the form and lands on the Partner Access portal.
-    for _ in range(20):
-        if _partner_access_portal(page) or "greeting.html" in page.url.lower() or _login_form_visible(page):
-            break
-        page.wait_for_timeout(500)
+    # A saved session skips the form and stays on the Partner Access portal.
+    _wait_for_login_or_portal(page)
     if _partner_access_portal(page):
         _log("Menards is already signed in on Partner Access.")
     elif "greeting.html" not in page.url.lower():

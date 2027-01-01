@@ -1032,7 +1032,11 @@ def _assert_ready_to_save(hwnd: int, dest: Path) -> bool:
     return True
 
 
-def _test_labels_on() -> bool:
+def _worldship_label_save_on() -> bool:
+    """True for WorldShip menu option 1 and option 4 label saves."""
+    flag = (os.environ.get("WORLDSHIP_LABEL_SAVE") or "").strip().lower()
+    if flag in {"1", "true", "yes"}:
+        return True
     return (os.environ.get("WORLDSHIP_TEST_LABELS") or "").strip().lower() in {
         "1",
         "true",
@@ -1041,13 +1045,13 @@ def _test_labels_on() -> bool:
 
 
 def _label_stat(dest: Path):
-    """Stat the label. On a test run, also find it by listing the folder."""
+    """Stat the label. On a WorldShip save, also find it by listing the folder."""
     try:
         if dest.is_file():
             return dest.stat()
     except OSError:
         pass
-    if not _test_labels_on():
+    if not _worldship_label_save_on():
         return None
     want = dest.name.lower()
     try:
@@ -1079,9 +1083,9 @@ def _dest_save_problem(
         return "file not found at the target path"
     if st.st_size < min_bytes:
         return f"file is only {st.st_size} bytes"
-    # Option 4: the PDF is new or changed since this save started. A share
-    # timestamp a few seconds behind the Save click still counts.
-    if not _test_labels_on() and st.st_mtime < save_clicked_at - 2.0:
+    # WorldShip option 1 and option 4: the PDF is new or changed since this
+    # save started. A share timestamp a few seconds behind the Save click still counts.
+    if not _worldship_label_save_on() and st.st_mtime < save_clicked_at - 2.0:
         age = save_clicked_at - st.st_mtime
         return f"file timestamp is {age:.1f}s older than the Save click"
     if before is None:
@@ -1151,9 +1155,9 @@ def _wait_for_save_result(
             _log(f"Confirmed on disk: {dest} ({shown} bytes)")
             return True
         if not dialog_open:
-            # Test runs keep watching a little longer when the share is slow
+            # WorldShip keeps watching a little longer when the share is slow
             # to show the PDF. A file that is already there is accepted above.
-            polls = 120 if _test_labels_on() else 60
+            polls = 120 if _worldship_label_save_on() else 60
             problem = "file not found at the target path"
             for _ in range(polls):
                 problem = _dest_save_problem(
@@ -1401,7 +1405,7 @@ def fill_save_as_dialog(
         return wait_for_save_dialog_handoff(hwnd, timeout_s=8.0, saved_dest=dest)
 
     if not _dialog_still_open(hwnd):
-        if _test_labels_on() and _dest_file_saved(
+        if _worldship_label_save_on() and _dest_file_saved(
             dest,
             min_bytes=min_bytes,
             save_clicked_at=time.time(),

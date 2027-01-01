@@ -52,6 +52,9 @@ def main() -> int:
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     _load_env()
+    # Same save confirmation for menu option 1 and option 4.
+    # --test-labels only changes the folder the PDFs are written to.
+    os.environ["WORLDSHIP_LABEL_SAVE"] = "1"
     if args.test_labels:
         os.environ["WORLDSHIP_TEST_LABELS"] = "1"
 
