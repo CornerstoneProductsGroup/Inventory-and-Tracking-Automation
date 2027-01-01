@@ -601,13 +601,12 @@ def _select_all_orders(page) -> None:
 
 
 def _print_packing_slips(page) -> None:
-    """Open the packing-slip window. Do not touch that window afterward.
+    """Click Print Packing Slip(s), then leave Playwright alone.
 
-    Amazon calls window.print() in the new window, which freezes the page
-    until the print panel closes. A Playwright wait on that window hangs.
+    Amazon opens a new window and calls window.print(). That freezes the
+    browser until the print panel closes, so any Playwright check after the
+    click can hang. The save step talks to the print window directly.
     """
-    context = page.context
-    before = len(context.pages)
     button = page.locator(
         "input.a-button-input[value='Print Packing Slip(s)'], "
         "input[type='submit'][value='Print Packing Slip(s)']"
@@ -623,15 +622,7 @@ def _print_packing_slips(page) -> None:
         clicked = False
     if not clicked:
         raise RuntimeError("Print Packing Slip(s) button was not found.")
-    _log("Clicked Print Packing Slip(s); waiting for the print window.")
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        if len(context.pages) > before:
-            _log("Packing-slip print window opened.")
-            return
-        time.sleep(0.3)
-    _dump(page)
-    raise RuntimeError("Print Packing Slip(s) did not open the packing-slip window.")
+    _log("Clicked Print Packing Slip(s); saving from the print window.")
 
 
 def _save_packing_slip_pdf(dest: Path) -> None:
@@ -715,6 +706,7 @@ def run_amazon_pull(*, dry_run: bool, order_date: dt.date | None) -> int:
             _select_all_orders(page)
             _print_packing_slips(page)
             _save_packing_slip_pdf(dest)
+            time.sleep(1.0)
             _close_extra_pages(context, page)
             page.bring_to_front()
             _log(f"Back on the orders page ({_url(page)}).")
