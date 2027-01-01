@@ -864,12 +864,30 @@ def _open_partners_app(page):
     ) from last_error
 
 
-def _login_form_visible(page) -> bool:
+def _field_visible(page, selector: str) -> bool:
     try:
-        box = page.locator("#username")
+        box = page.locator(selector)
         return box.count() > 0 and box.first.is_visible()
     except Exception:
         return False
+
+
+def _login_form_visible(page) -> bool:
+    """Username and password, or only password when the account is already chosen."""
+    return _field_visible(page, "#username") or _field_visible(page, "#password, input[type='password']")
+
+
+def _fill_menards_sign_on(page, username: str, password: str) -> None:
+    password_box = page.locator("#password, input[type='password']").first
+    password_box.wait_for(state="visible", timeout=30_000)
+    if _field_visible(page, "#username"):
+        page.fill("#username", username)
+        _log("Menards username and password entered.")
+    else:
+        _log("Menards account is already chosen. Entering the password.")
+    password_box.fill(password)
+    page.get_by_role("button", name="Sign On").click()
+    _log("Menards sign-on submitted.")
 
 
 def _wait_for_login_or_portal(page) -> None:
@@ -895,12 +913,7 @@ def _sign_in(page, username: str, password: str):
     if _partner_access_portal(page):
         _log("Menards is already signed in on Partner Access.")
     elif "greeting.html" not in page.url.lower():
-        if not _login_form_visible(page):
-            page.locator("#username").first.wait_for(state="visible", timeout=30_000)
-        page.fill("#username", username)
-        page.fill("#password", password)
-        page.get_by_role("button", name="Sign On").click()
-        _log("Menards sign-on submitted.")
+        _fill_menards_sign_on(page, username, password)
     deadline_ms = 180_000
     elapsed = 0
     while elapsed < deadline_ms:
