@@ -638,7 +638,7 @@ def _save_from_save_as_dialog(dest: Path) -> bool:
 
 
 def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
-    """Alt+click Print Packing Slip(s) so Amazon opens a tab and a save prompt."""
+    """Ctrl+click Print Packing Slip(s) so Amazon opens a tab and a save prompt."""
     context = page.context
     button = _packing_slip_button(page)
     if button.count() == 0 or not button.first.is_visible():
@@ -651,8 +651,8 @@ def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
 
     context.on("download", _on_download)
     try:
-        _log("Alt+click Print Packing Slip(s).")
-        button.first.click(modifiers=["Alt"], timeout=10_000)
+        _log("Ctrl+click Print Packing Slip(s).")
+        button.first.click(modifiers=["Control"], timeout=10_000)
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             if downloads:
@@ -664,7 +664,7 @@ def _alt_click_and_save_packing_slips(page, dest: Path) -> None:
             page.wait_for_timeout(400)
         _dump(page)
         raise RuntimeError(
-            "Alt+click opened the packing slips, but no save popup or PDF download appeared."
+            "Ctrl+click opened the packing slips, but no save popup or PDF download appeared."
         )
     finally:
         try:
