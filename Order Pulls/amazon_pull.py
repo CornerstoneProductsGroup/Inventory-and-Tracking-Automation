@@ -637,17 +637,92 @@ def _save_from_save_as_dialog(dest: Path) -> bool:
     return True
 
 
-def _switch_to_packing_slip_tab(page) -> None:
-    """Ctrl+click leaves the orders tab in front. Ctrl+Tab opens the packing-slip tab."""
+def _wait_for_packing_slip_page(page):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        if len(page.context.pages) > 1:
-            break
+        for extra in page.context.pages:
+            if extra is not page:
+                return extra
         time.sleep(0.3)
-    page.bring_to_front()
-    page.keyboard.press("Control+Tab")
+    raise RuntimeError("Ctrl+click did not open the packing-slip tab.")
+
+
+def _click_packing_slip_browser_tab() -> bool:
+    """Click the packing-slip tab in the Chrome tab strip."""
+    try:
+        from pywinauto import Desktop
+    except Exception:
+        return False
+    try:
+        windows = Desktop(backend="uia").windows()
+    except Exception:
+        return False
+    for win in windows:
+        try:
+            title = win.window_text() or ""
+            cls = win.element_info.class_name or ""
+        except Exception:
+            continue
+        if "Chrome_WidgetWin" not in cls and "Chrome" not in cls:
+            continue
+        if not any(token in title.lower() for token in ("amazon", "manage orders", "packing", "seller")):
+            continue
+        try:
+            tabs = win.descendants(control_type="TabItem")
+        except Exception:
+            continue
+        chosen = None
+        for tab in tabs:
+            try:
+                name = (tab.window_text() or "").strip()
+            except Exception:
+                continue
+            low = name.lower()
+            if "packing" in low or "orders/packing-slip" in low:
+                chosen = tab
+                break
+            if name and "manage orders" not in low and chosen is None:
+                chosen = tab
+        if chosen is None:
+            continue
+        try:
+            chosen.click_input()
+            return True
+        except Exception:
+            try:
+                chosen.select()
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _switch_to_packing_slip_tab(page):
+    """Ctrl+click opens the packing slips in a background tab. Activate that tab."""
+    slip = _wait_for_packing_slip_page(page)
+    try:
+        slip.bring_to_front()
+    except Exception as exc:
+        _log(f"Packing-slip tab focus failed: {exc}")
+    if _click_packing_slip_browser_tab():
+        _log("Clicked the packing-slip tab.")
+    else:
+        _log("Packing-slip tab is in front.")
     time.sleep(1.0)
-    _log("Switched to the packing-slip tab.")
+    return slip
+
+
+def _close_packing_slip_tab(page, slip) -> None:
+    if slip is not None:
+        try:
+            slip.close()
+        except Exception:
+            pass
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    _log("Closed the packing-slip tab and returned to Manage Orders.")
 
 
 def _save_print_preview_pdf(dest: Path) -> bool:
@@ -684,22 +759,28 @@ def _ctrl_click_and_save_packing_slips(page, dest: Path) -> None:
     try:
         _log("Ctrl+click Print Packing Slip(s).")
         button.first.click(modifiers=["Control"], timeout=10_000)
-        _switch_to_packing_slip_tab(page)
+        slip = _switch_to_packing_slip_tab(page)
         deadline = time.monotonic() + 45
+        saved = False
         while time.monotonic() < deadline:
             if downloads:
                 _log("Packing-slip download started.")
                 _save_download(downloads[0], dest)
-                return
+                saved = True
+                break
             if _save_from_save_as_dialog(dest):
-                return
+                saved = True
+                break
             if _save_print_preview_pdf(dest):
-                return
+                saved = True
+                break
             time.sleep(0.4)
-        _dump(page)
-        raise RuntimeError(
-            "The packing-slip tab opened, but Save as PDF did not save the file."
-        )
+        if not saved:
+            _dump(page)
+            raise RuntimeError(
+                "The packing-slip tab opened, but Save as PDF did not save the file."
+            )
+        _close_packing_slip_tab(page, slip)
     finally:
         try:
             context.remove_listener("download", _on_download)
