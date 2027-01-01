@@ -18,6 +18,7 @@ Credentials (invoice report/.env or Inventory Submissions/.env):
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import logging
 import os
@@ -714,22 +715,38 @@ def _close_packing_slip_tab(page, slip) -> None:
     _log("Closed the packing-slip tab and returned to Manage Orders.")
 
 
-def _save_print_preview_pdf(dest: Path) -> bool:
-    if str(HERE) not in sys.path:
-        sys.path.insert(0, str(HERE))
-    import sps_pull
+def _send_escape() -> None:
+    import win32api
+    import win32con
 
-    sps_pull.log = log
+    win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def _save_packing_slip_tab_pdf(slip, dest: Path) -> None:
+    """Save the packing-slip tab as PDF without the printer dropdown."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         dest.unlink()
-    _log("Choosing Save as PDF on the packing-slip tab.")
-    if not sps_pull._save_via_print_preview(dest):
-        return False
-    if not dest.is_file() or dest.stat().st_size < 800:
-        raise RuntimeError(f"Packing-slip PDF was not saved: {dest}")
+    _focus_amazon_chrome()
+    _log("Closing the printer window so the packing slips can be saved as PDF.")
+    _send_escape()
+    time.sleep(1.2)
+    _log("Saving the packing-slip tab as PDF.")
+    cdp = slip.context.new_cdp_session(slip)
+    try:
+        cdp.send("Emulation.setEmulatedMedia", {"media": "print"})
+    except Exception:
+        pass
+    result = cdp.send(
+        "Page.printToPDF",
+        {"printBackground": True, "preferCSSPageSize": True},
+    )
+    data = base64.b64decode(result.get("data") or "")
+    if len(data) < 800 or not data.startswith(b"%PDF"):
+        raise RuntimeError("Packing-slip PDF was empty.")
+    dest.write_bytes(data)
     _log(f"Saved {dest}")
-    return True
 
 
 def _ctrl_click_and_save_packing_slips(page, dest: Path) -> None:
@@ -749,26 +766,12 @@ def _ctrl_click_and_save_packing_slips(page, dest: Path) -> None:
         _log("Ctrl+click Print Packing Slip(s).")
         button.first.click(modifiers=["Control"], timeout=10_000)
         slip = _switch_to_packing_slip_tab(page)
-        deadline = time.monotonic() + 45
-        saved = False
-        while time.monotonic() < deadline:
-            if downloads:
-                _log("Packing-slip download started.")
-                _save_download(downloads[0], dest)
-                saved = True
-                break
-            if _save_from_save_as_dialog(dest):
-                saved = True
-                break
-            if _save_print_preview_pdf(dest):
-                saved = True
-                break
-            time.sleep(0.4)
-        if not saved:
-            _dump(page)
-            raise RuntimeError(
-                "The packing-slip tab opened, but Save as PDF did not save the file."
-            )
+        time.sleep(1.5)
+        if downloads:
+            _log("Packing-slip download started.")
+            _save_download(downloads[0], dest)
+        else:
+            _save_packing_slip_tab_pdf(slip, dest)
         _close_packing_slip_tab(page, slip)
     finally:
         try:
